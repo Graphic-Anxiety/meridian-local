@@ -1,0 +1,14 @@
+name: ci
+on: {pull_request: {}, push: {branches: [main, meridian]}}
+concurrency: {group: "ci-${{ github.ref }}", cancel-in-progress: true}
+jobs:
+  test:
+    runs-on: ubuntu-latest          # public repo: unlimited free minutes
+    strategy: {matrix: {python: ["3.11", "3.12", "3.13"]}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ matrix.python }}", cache: pip}
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - run: python -m meridian --home /tmp/ws demo > /dev/null

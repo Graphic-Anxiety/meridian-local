@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meridian</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --panel-2: #f1f3f6; --border: #e2e5ea; --text: #1b1f24; --muted: #667085;
+  --accent: #3b5bdb; --accent-soft: #e7ecfd; --ok: #2f9e44; --warn: #e8a10c; --bad: #e03131;
+  --ok-soft: #e6f4ea; --warn-soft: #fdf3dc; --bad-soft: #fde8e8; --shadow: 0 1px 2px rgba(16,24,40,.06);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1115; --panel: #161a20; --panel-2: #1d222a; --border: #2a303a; --text: #e6e8eb; --muted: #8b95a5;
+    --accent: #7b93f5; --accent-soft: #1f2840; --ok: #51cf66; --warn: #fcc419; --bad: #ff6b6b;
+    --ok-soft: #14291b; --warn-soft: #2e2610; --bad-soft: #2f1616; --shadow: none; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+header { display: flex; align-items: center; gap: 18px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; }
+.brand { font-weight: 700; font-size: 16px; letter-spacing: .2px; display: flex; align-items: center; gap: 8px; }
+.brand .dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--ok)); }
+.meta { color: var(--muted); font-size: 12px; }
+nav { display: flex; gap: 2px; margin-left: 12px; }
+nav button { background: none; border: 0; color: var(--muted); padding: 8px 12px; border-radius: 6px; cursor: pointer; font: inherit; }
+nav button.active { color: var(--text); background: var(--panel-2); font-weight: 600; }
+nav .badge { background: var(--bad); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 11px; margin-left: 4px; }
+.spacer { flex: 1; }
+.who { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+input, select, textarea { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+button.btn { font: inherit; border: 1px solid var(--border); background: var(--panel); color: var(--text); padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+button.btn:hover { background: var(--panel-2); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover { filter: brightness(1.08); background: var(--accent); }
+button.danger { color: var(--bad); }
+button.small { padding: 3px 8px; font-size: 12px; }
+main { padding: 18px 20px; max-width: 1500px; margin: 0 auto; }
+.tab { display: none; } .tab.active { display: block; }
+.grid { display: grid; gap: 16px; }
+.g2 { grid-template-columns: 1fr 1fr; } .g3 { grid-template-columns: repeat(3, 1fr); } .side { grid-template-columns: minmax(0, 1.6fr) minmax(340px, 1fr); }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; box-shadow: var(--shadow); min-width: 0; }
+.card h3 { margin: 0 0 10px; font-size: 14px; } .card h4 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; }
+tr.click { cursor: pointer; } tr.click:hover td { background: var(--panel-2); }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
+.pill.ok { background: var(--ok-soft); color: var(--ok); } .pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.bad { background: var(--bad-soft); color: var(--bad); } .pill.acc { background: var(--accent-soft); color: var(--accent); }
+.mono { font-family: var(--mono); font-size: 12px; } .muted { color: var(--muted); } .small { font-size: 12px; }
+.chip { display: inline-block; font-family: var(--mono); font-size: 11.5px; padding: 0 6px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); cursor: pointer; border: 0; }
+.chip:hover { text-decoration: underline; }
+.stat { font-size: 22px; font-weight: 700; } .statlabel { color: var(--muted); font-size: 12px; }
+#graph { width: 100%; height: 600px; background: var(--panel-2); border-radius: 8px; }
+#graph text { fill: var(--text); font-size: 12px; pointer-events: none; }
+#graph .elabel { fill: var(--muted); font-size: 10.5px; }
+.legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); align-items: center; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+.list { max-height: 560px; overflow: auto; }
+.chat { display: flex; flex-direction: column; gap: 12px; min-height: 420px; max-height: calc(100vh - 260px); overflow: auto; padding-right: 4px; }
+.msg { padding: 10px 14px; border-radius: 10px; max-width: 100%; }
+.msg.user { align-self: flex-end; background: var(--accent); color: #fff; max-width: 70%; }
+.msg.bot { background: var(--panel); border: 1px solid var(--border); }
+.msg.bot ul { margin: 6px 0; padding-left: 20px; } .msg.bot li { margin: 3px 0; }
+.msg .foot { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.actioncard { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 8px; background: var(--panel-2); }
+.checks { margin: 6px 0 0; padding: 0; list-style: none; font-size: 12px; }
+.checks li::before { content: attr(data-mark) " "; font-weight: 700; }
+.quick { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.quick button { font: inherit; font-size: 12px; border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 14px; padding: 4px 10px; cursor: pointer; }
+pre { background: var(--panel-2); padding: 8px; border-radius: 6px; overflow: auto; font-size: 12px; max-height: 260px; }
+#toast { position: fixed; bottom: 18px; right: 18px; background: var(--text); color: var(--bg); padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; max-width: 420px; z-index: 50; }
+#toast.show { opacity: .95; }
+.empty { color: var(--muted); padding: 20px; text-align: center; }
+.conf { display: inline-block; width: 46px; height: 6px; border-radius: 3px; background: var(--panel-2); vertical-align: middle; overflow: hidden; margin-right: 6px; }
+.conf > i { display: block; height: 100%; }
+@media (max-width: 1000px) { .g2, .g3, .side { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>Meridian</div>
+  <div class="meta" id="meta">loading...</div>
+  <nav id="nav">
+    <button data-tab="sources" class="active">Sources</button>
+    <button data-tab="ontology">Ontology</button>
+    <button data-tab="objects">Objects</button>
+    <button data-tab="agent">Agent</button>
+    <button data-tab="approvals">Approvals <span class="badge" id="pendingBadge" style="display:none"></span></button>
+    <button data-tab="audit">Audit</button>
+  </nav>
+  <div class="spacer"></div>
+  <div class="who">user <input id="user" value="dana.ops" size="10">
+    role <select id="role"><option>viewer</option><option selected>operator</option><option>admin</option></select></div>
+</header>
+<main>
+  <!-- SOURCES -->
+  <section class="tab active" id="tab-sources">
+    <div class="grid g3" id="statsRow" style="margin-bottom:16px"></div>
+    <div class="grid g3" id="sourceCards"></div>
+    <div class="card" style="margin-top:16px">
+      <h3 id="previewTitle">Select a table to preview rows and its discovery profile</h3>
+      <div id="profile"></div><div id="preview" style="overflow:auto"></div>
+    </div>
+  </section>
+
+  <!-- ONTOLOGY -->
+  <section class="tab" id="tab-ontology">
+    <div class="grid side">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <h3 style="margin:0">Inferred ontology <span class="muted small" id="generator"></span></h3>
+          <div class="legend"><span><i class="sw" style="background:var(--ok)"></i>&ge; 0.85</span><span><i class="sw" style="background:var(--warn)"></i>0.70-0.85</span><span><i class="sw" style="background:var(--bad)"></i>&lt; 0.70</span><span>dashed = proposed</span></div>
+        </div>
+        <svg id="graph"></svg>
+      </div>
+      <div class="grid" style="align-content:start">
+        <div class="card" id="elementPanel"><div class="empty">Click a type or link in the graph to review it.</div></div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between"><h3 style="margin:0">Review queue</h3>
+            <div class="row"><input id="thr" type="number" value="0.75" step="0.05" min="0" max="1" style="width:70px">
+              <button class="btn small" onclick="approveAbove()">Approve &ge; threshold</button>
+              <button class="btn small primary" onclick="rebuild()">Rebuild graph</button></div></div>
+          <div class="row small" style="margin:8px 0"><label><input type="checkbox" id="onlyProposed" checked onchange="renderReview()"> only needs review</label></div>
+          <div class="list" id="reviewList" style="max-height:330px"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- OBJECTS -->
+  <section class="tab" id="tab-objects">
+    <div class="grid side">
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <input id="q" placeholder="Search objects (name, id, any property)..." style="flex:1" onkeydown="if(event.key==='Enter')searchObjects()">
+          <select id="typeFilter"><option value="">All types</option></select>
+          <button class="btn primary" onclick="searchObjects()">Search</button>
+        </div>
+        <div class="list" id="results"></div>
+      </div>
+      <div class="card" id="objectDetail"><div class="empty">Select an object to see unified properties, lineage and links.</div></div>
+    </div>
+  </section>
+
+  <!-- AGENT -->
+  <section class="tab" id="tab-agent">
+    <div class="card">
+      <div class="quick" id="quick"></div>
+      <div class="chat" id="chat"><div class="msg bot">Ask about customers, tickets, parts, invoices or technicians. I answer from the unified object graph, cite every object I use, and <b>propose</b> write-back actions for human approval &mdash; I never change a source system myself.</div></div>
+      <div class="row" style="margin-top:12px">
+        <input id="question" placeholder="Ask Meridian..." style="flex:1" onkeydown="if(event.key==='Enter')ask()">
+        <button class="btn primary" onclick="ask()">Ask</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- APPROVALS -->
+  <section class="tab" id="tab-approvals">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <h3 style="margin:0">Action approval queue</h3>
+        <select id="statusFilter" onchange="loadActions()"><option value="proposed">proposed</option><option value="">all</option><option>approved</option><option>executed</option><option>rejected</option><option>failed</option></select>
+      </div>
+      <div id="actions"></div>
+    </div>
+  </section>
+
+  <!-- AUDIT -->
+  <section class="tab" id="tab-audit">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px"><h3 style="margin:0">Audit log</h3><span id="chain"></span></div>
+      <div id="audit" style="overflow:auto"></div>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let ONTO = null, TYPES = [], selected = null;
+const QUICK = ["Which customers are at risk of churning?", "Which high priority tickets are unassigned?", "What parts do we need to reorder?", "Show overdue invoices over $10k", "Summarize account Granite Manufacturing"];
+
+async function api(path, opts = {}) {
+  const headers = {'Content-Type': 'application/json', 'X-Meridian-User': $('#user').value || 'anonymous', 'X-Meridian-Role': $('#role').value};
+  const res = await fetch(path, {...opts, headers: {...headers, ...(opts.headers || {})}});
+  const ct = res.headers.get('content-type') || '';
+  const body = ct.includes('json') ? await res.json() : await res.text();
+  if (!res.ok) { const msg = body.detail || body || res.statusText; toast(`${res.status}: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`); throw new Error(msg); }
+  return body;
+}
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 4200); }
+const confColor = (c) => c >= 0.85 ? 'var(--ok)' : c >= 0.7 ? 'var(--warn)' : 'var(--bad)';
+const confBar = (c) => `<span class="conf"><i style="width:${Math.round(c*100)}%;background:${confColor(c)}"></i></span><span class="mono">${(+c).toFixed(2)}</span>`;
+const statusPill = (s) => `<span class="pill ${({approved:'ok', executed:'ok', proposed:'warn', rejected:'bad', failed:'bad'})[s] || ''}">${esc(s)}</span>`;
+const chip = (id, label) => `<button class="chip" onclick="openObject('${esc(id)}')" title="${esc(label || id)}">${esc(id)}</button>`;
+const money = (v) => v == null ? '' : '$' + Number(v).toLocaleString(undefined, {maximumFractionDigits: 0});
+
+// ---------------------------------------------------------------- tabs
+document.querySelectorAll('#nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+function showTab(name) {
+  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
+  if (name === 'ontology') loadOntology();
+  if (name === 'approvals') loadActions();
+  if (name === 'audit') loadAudit();
+  if (name === 'objects' && !$('#results').innerHTML) searchObjects();
+}
+
+// ---------------------------------------------------------------- header + sources
+async function loadStats() {
+  const s = await api('/api/stats');
+  $('#meta').textContent = `${s.company} · data as of ${s.as_of} · LLM: ${s.llm}`;
+  const total = Object.values(s.objects).reduce((a, b) => a + b, 0);
+  const res = (s.build_report.resolution || {}).Customer;
+  $('#statsRow').innerHTML = `
+    <div class="card"><div class="stat">${total.toLocaleString()}</div><div class="statlabel">unified objects across ${Object.keys(s.objects).length} types · ${s.links.toLocaleString()} links</div></div>
+    <div class="card"><div class="stat">${res ? res.multi_source : '-'}</div><div class="statlabel">customers resolved across CRM + ERP${res ? ` (${res.matched_by_name} by name, ${res.unmatched_new} ERP-only)` : ''}</div></div>
+    <div class="card"><div class="stat">${s.pending_actions}</div><div class="statlabel">actions awaiting human approval</div></div>`;
+  const pb = $('#pendingBadge'); pb.textContent = s.pending_actions; pb.style.display = s.pending_actions ? '' : 'none';
+  TYPES = Object.keys(s.objects);
+  $('#typeFilter').innerHTML = '<option value="">All types</option>' + TYPES.map(t => `<option>${t}</option>`).join('');
+}
+let PROFILE = null;
+async function loadSources() {
+  const [srcs, prof] = await Promise.all([api('/api/sources'), api('/api/discovery')]);
+  PROFILE = prof;
+  $('#sourceCards').innerHTML = srcs.map(s => `
+    <div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(s.name)}</h3>
+      <span>${s.writable ? '<span class="pill acc">writable</span>' : '<span class="pill">read-only</span>'} <span class="pill">${esc(s.kind)}</span></span></div>
+      <div class="muted small" style="margin:4px 0 8px">${esc(s.description)}</div>
+      <table>${s.tables.map(t => `<tr class="click" onclick="previewTable('${s.name}','${t.name}')"><td class="mono">${esc(t.name)}</td><td style="text-align:right">${t.rows} rows</td></tr>`).join('')}</table></div>`).join('');
+}
+async function previewTable(src, table) {
+  const d = await api(`/api/sources/${src}/tables/${table}?limit=15`);
+  $('#previewTitle').textContent = `${src}.${table} — discovery profile and sample rows`;
+  const tp = PROFILE.sources.find(s => s.name === src).tables.find(t => t.table === table);
+  $('#profile').innerHTML = `<table><tr><th>column</th><th>type</th><th>semantic</th><th>null</th><th>unique</th><th>distinct</th><th>pattern</th><th>samples</th></tr>${tp.columns.map(c => `
+    <tr><td class="mono">${esc(c.name)}</td><td>${c.data_type}</td><td><span class="pill acc">${c.semantic_type}</span> <span class="muted small">${c.semantic_confidence.toFixed(2)}</span></td>
+    <td>${(c.null_rate*100).toFixed(0)}%</td><td>${(c.uniqueness*100).toFixed(0)}%</td><td>${c.cardinality}</td><td class="mono">${esc(c.dominant_pattern || '')}</td>
+    <td class="mono small">${esc(c.sample_values.slice(0,3).map(v => JSON.stringify(v)).join(', '))}</td></tr>`).join('')}</table><h4>Sample rows</h4>`;
+  $('#preview').innerHTML = `<table><tr>${d.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${d.rows.map(r => `<tr>${d.columns.map(c => `<td class="mono small">${esc(Array.isArray(r[c]) ? r[c].join(', ') : r[c])}</td>`).join('')}</tr>`).join('')}</table>`;
+}
+
+// ---------------------------------------------------------------- ontology
+async function loadOntology() {
+  ONTO = await api('/api/ontology/graph');
+  $('#generator').textContent = `· generated by ${ONTO.generator}`;
+  drawGraph(); renderReview();
+  if (selected) selectElement(selected);
+}
+function allElements() {
+  const els = [];
+  ONTO.nodes.forEach(n => { els.push({id: n.element_id, kind: 'type', label: n.id, confidence: n.confidence, status: n.status});
+    n.properties.forEach(p => els.push({id: p.id, kind: 'property', label: `${n.id}.${p.name}`, confidence: p.confidence, status: p.status})); });
+  ONTO.edges.forEach(e => els.push({id: e.id, kind: 'link', label: `${e.source}.${e.label} → ${e.target}`, confidence: e.confidence, status: e.status}));
+  ONTO.actions.forEach(a => els.push({id: a.id, kind: 'action', label: a.name, confidence: a.confidence, status: a.status}));
+  return els;
+}
+function renderReview() {
+  if (!ONTO) return;
+  const only = $('#onlyProposed').checked;
+  const els = allElements().filter(e => !only || e.status === 'proposed').sort((a, b) => a.confidence - b.confidence);
+  $('#reviewList').innerHTML = els.length ? `<table>${els.map(e => `<tr class="click" onclick="selectElement('${esc(e.id)}')"><td><span class="pill">${e.kind}</span></td><td class="mono small">${esc(e.label)}</td><td>${confBar(e.confidence)}</td><td>${statusPill(e.status)}</td></tr>`).join('')}</table>` : '<div class="empty">Nothing needs review.</div>';
+}
+function decisionButtons(id) {
+  return `<div class="row" style="margin-top:10px"><button class="btn small primary" onclick="decide('${esc(id)}','approve')">Approve</button><button class="btn small danger" onclick="decide('${esc(id)}','reject')">Reject</button><button class="btn small" onclick="decide('${esc(id)}','reset')">Reset</button></div>`;
+}
+function selectElement(id) {
+  selected = id;
+  const p = $('#elementPanel');
+  const node = ONTO.nodes.find(n => n.element_id === id);
+  const edge = ONTO.edges.find(e => e.id === id);
+  const act = ONTO.actions.find(a => a.id === id);
+  let prop = null, owner = null;
+  ONTO.nodes.forEach(n => n.properties.forEach(x => { if (x.id === id) { prop = x; owner = n; } }));
+  if (node) {
+    p.innerHTML = `<div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(node.label)} <span class="muted small">object type · ${node.count} objects</span></h3>${statusPill(node.status)}</div>
+      <div style="margin:6px 0">${confBar(node.confidence)}</div><div class="small muted">sources: ${node.sources.map(s => `<span class="mono">${esc(s)}</span>`).join(' + ')}</div>
+      <p class="small">${esc(node.rationale)}</p>${decisionButtons(id)}
+      <h4>Properties</h4><table>${node.properties.map(x => `<tr class="click" onclick="selectElement('${esc(x.id)}')"><td class="mono">${esc(x.name)}</td><td><span class="pill acc">${x.semantic_type}</span></td><td class="small muted">${x.sources.map(esc).join('<br>')}</td><td>${confBar(x.confidence)}</td><td>${statusPill(x.status)}</td></tr>`).join('')}</table>
+      <h4>Actions on ${esc(node.id)}</h4>${ONTO.actions.filter(a => a.object_type === node.id).map(a => `<div class="row small"><button class="chip" onclick="selectElement('${a.id}')">${a.name}</button> ${statusPill(a.status)}</div>`).join('') || '<span class="muted small">none (source is read-only)</span>'}`;
+  } else if (edge) {
+    p.innerHTML = `<div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(edge.source)} —${esc(edge.label)}→ ${esc(edge.target)}</h3>${statusPill(edge.status)}</div>
+      <div style="margin:6px 0">${confBar(edge.confidence)}</div><div class="small muted">via <span class="mono">${esc(edge.via)}</span></div><p class="small">${esc(edge.rationale)}</p>${decisionButtons(id)}`;
+  } else if (act) {
+    p.innerHTML = `<div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(act.name)} <span class="muted small">action · role ${act.required_role}</span></h3>${statusPill(act.status)}</div>
+      <div style="margin:6px 0">${confBar(act.confidence)}</div><p class="small">${esc(act.rationale)}</p>
+      <h4>Parameters</h4><div class="small mono">${act.parameters.map(x => `${x.name}: ${x.object_type || x.kind}${x.enum_values.length ? ' ∈ {' + x.enum_values.join(', ') + '}' : ''}`).join('<br>')}</div>
+      <h4>Preconditions</h4><ul class="small">${act.preconditions.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      <h4>Source write</h4><pre>${esc(JSON.stringify(act.write, null, 2))}</pre>${decisionButtons(id)}`;
+  } else if (prop) {
+    p.innerHTML = `<div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(owner.id)}.${esc(prop.name)} <span class="muted small">property</span></h3>${statusPill(prop.status)}</div>
+      <div style="margin:6px 0">${confBar(prop.confidence)} <span class="pill acc">${prop.semantic_type}</span></div><div class="small muted">${prop.sources.map(esc).join('<br>')}</div>${decisionButtons(id)}
+      <div style="margin-top:10px"><button class="btn small" onclick="selectElement('${owner.element_id}')">← back to ${esc(owner.id)}</button></div>`;
+  }
+}
+async function decide(id, d) { await api(`/api/ontology/elements/${encodeURIComponent(id)}/${d}`, {method: 'POST'}); toast(`${id}: ${d}`); await loadOntology(); }
+async function approveAbove() { const r = await api('/api/ontology/approve-above', {method: 'POST', body: JSON.stringify({threshold: +$('#thr').value})}); toast(`approved ${r.approved} element(s)`); loadOntology(); }
+async function rebuild() { const r = await api('/api/build', {method: 'POST'}); toast(`rebuilt: ${r.objects} objects, ${r.edges} links`); loadStats(); loadOntology(); }
+
+function drawGraph() {
+  const svg = $('#graph'); svg.innerHTML = '';
+  const W = svg.clientWidth || 800, H = svg.clientHeight || 600;
+  const nodes = ONTO.nodes.map(n => ({...n})), links = ONTO.edges.map(e => ({...e}));
+  const r = (n) => 18 + Math.sqrt(n.count || 1) * 1.6;
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); (parent || svg).appendChild(e); return e; };
+  const defs = el('defs', {}); const mk = el('marker', {id: 'arrow', viewBox: '0 -5 10 10', refX: 10, refY: 0, markerWidth: 7, markerHeight: 7, orient: 'auto'}, defs);
+  el('path', {d: 'M0,-5L10,0L0,5', fill: 'var(--muted)'}, mk);
+  const gL = el('g', {}), gN = el('g', {});
+  const lineEls = links.map(l => { const g = el('g', {style: 'cursor:pointer'}, gL); g.onclick = () => selectElement(l.id);
+    const line = el('line', {stroke: confColor(l.confidence), 'stroke-width': 2.2, 'stroke-dasharray': l.status === 'approved' ? '' : '5 4', opacity: l.status === 'rejected' ? .25 : .9, 'marker-end': 'url(#arrow)'}, g);
+    const hit = el('line', {stroke: 'transparent', 'stroke-width': 12}, g);
+    const t = el('text', {class: 'elabel', 'text-anchor': 'middle'}, g); t.textContent = `${l.label} (${l.confidence.toFixed(2)})`; return {l, line, hit, t}; });
+  const nodeEls = nodes.map(n => { const g = el('g', {style: 'cursor:pointer'}, gN); g.onclick = () => selectElement(n.element_id);
+    el('circle', {r: r(n), fill: 'var(--panel)', stroke: confColor(n.confidence), 'stroke-width': 3.5, 'stroke-dasharray': n.status === 'approved' ? '' : '6 4', opacity: n.status === 'rejected' ? .35 : 1}, g);
+    const t = el('text', {'text-anchor': 'middle', dy: 4, 'font-weight': 600}, g); t.textContent = n.label;
+    const s = el('text', {'text-anchor': 'middle', dy: r(n) + 14, class: 'elabel'}, g); s.textContent = `${n.count} · ${n.confidence.toFixed(2)}`; return {n, g}; });
+  const tick = () => {
+    lineEls.forEach(({l, line, hit, t}) => { const s = l.source, d = l.target; const dx = d.x - s.x, dy = d.y - s.y, len = Math.hypot(dx, dy) || 1;
+      const x1 = s.x + dx / len * r(s), y1 = s.y + dy / len * r(s), x2 = d.x - dx / len * (r(d) + 4), y2 = d.y - dy / len * (r(d) + 4);
+      [line, hit].forEach(e => { e.setAttribute('x1', x1); e.setAttribute('y1', y1); e.setAttribute('x2', x2); e.setAttribute('y2', y2); });
+      t.setAttribute('x', (x1 + x2) / 2); t.setAttribute('y', (y1 + y2) / 2 - 4); });
+    nodeEls.forEach(({n, g}) => g.setAttribute('transform', `translate(${n.x},${n.y})`));
+  };
+  if (window.d3) {
+    const sim = d3.forceSimulation(nodes).force('link', d3.forceLink(links).id(d => d.id).distance(170))
+      .force('charge', d3.forceManyBody().strength(-900)).force('center', d3.forceCenter(W / 2, H / 2)).force('collide', d3.forceCollide(d => r(d) + 30)).on('tick', tick);
+    nodeEls.forEach(({n, g}) => d3.select(g).call(d3.drag().on('start', (e) => { if (!e.active) sim.alphaTarget(.3).restart(); n.fx = n.x; n.fy = n.y; })
+      .on('drag', (e) => { n.fx = e.x; n.fy = e.y; }).on('end', (e) => { if (!e.active) sim.alphaTarget(0); n.fx = null; n.fy = null; })));
+  } else { // offline fallback: hub-and-spoke layout
+    const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+    const deg = {}; links.forEach(l => { deg[l.source] = (deg[l.source] || 0) + 1; deg[l.target] = (deg[l.target] || 0) + 1; });
+    const hub = nodes.slice().sort((a, b) => (deg[b.id] || 0) - (deg[a.id] || 0))[0];
+    const rest = nodes.filter(n => n !== hub); hub.x = W / 2; hub.y = H / 2;
+    rest.forEach((n, i) => { const a = 2 * Math.PI * i / rest.length; n.x = W / 2 + Math.cos(a) * Math.min(W, H) * .36; n.y = H / 2 + Math.sin(a) * Math.min(W, H) * .36; });
+    links.forEach(l => { l.source = byId[l.source]; l.target = byId[l.target]; }); tick();
+  }
+}
+
+// ---------------------------------------------------------------- objects
+async function searchObjects() {
+  const q = $('#q').value, t = $('#typeFilter').value;
+  const rows = await api(`/api/objects?q=${encodeURIComponent(q)}&type=${encodeURIComponent(t)}&limit=100`);
+  $('#results').innerHTML = rows.length ? `<table><tr><th>id</th><th>type</th><th>title</th></tr>${rows.map(o => `<tr class="click" onclick="openObject('${esc(o.id)}')"><td class="mono">${esc(o.id)}</td><td>${esc(o.type)}</td><td>${esc(o.title)}</td></tr>`).join('')}</table>` : '<div class="empty">No matches.</div>';
+}
+async function openObject(id) {
+  showTab('objects');
+  const [o, lin, nb] = await Promise.all([api(`/api/objects/${encodeURIComponent(id)}`), api(`/api/objects/${encodeURIComponent(id)}/lineage`), api(`/api/objects/${encodeURIComponent(id)}/neighbors`)]);
+  const byProp = {}; lin.properties.forEach(l => (byProp[l.property] = byProp[l.property] || []).push(l));
+  const groups = {}; nb.forEach(n => (groups[`${n.direction === 'out' ? '→' : '←'} ${n.rel}`] = groups[`${n.direction === 'out' ? '→' : '←'} ${n.rel}`] || []).push(n));
+  $('#objectDetail').innerHTML = `<div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(o.title)}</h3><span class="mono muted">${esc(o.id)}</span></div>
+    <div class="small muted" style="margin:4px 0 6px">backed by ${o.sources.map(s => `<span class="mono">${esc(s.system)}.${esc(s.table)}[${esc(s.raw_key)}]</span>`).join(' + ')}
+    ${o.resolution.filter(r => r.method === 'name').length ? ' · <span class="pill warn">resolved by name match</span>' : ''}${o.sources.length > 1 ? ' · <span class="pill ok">multi-source entity</span>' : ''}</div>
+    <h4>Properties & lineage</h4><table><tr><th>property</th><th>value</th><th>lineage (source.table.column)</th></tr>${Object.entries(o.properties).map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td>${esc(Array.isArray(v) ? v.join(', ') : v)}</td><td class="small">${(byProp[k] || []).map(l => `<span class="mono ${l.survivor ? '' : 'muted'}">${esc(l.source_system)}.${esc(l.source_table)}.${esc(l.source_column)}</span>${l.survivor ? '' : ' <span class="muted">(overridden)</span>'}`).join('<br>')}</td></tr>`).join('')}</table>
+    <h4>Links</h4>${Object.entries(groups).map(([rel, items]) => `<div style="margin-bottom:8px"><div class="small muted">${esc(rel)} (${items.length})</div><div class="row" style="gap:4px">${items.slice(0, 40).map(n => chip(n.id, n.title)).join('')}${items.length > 40 ? ` <span class="muted small">+${items.length - 40} more</span>` : ''}</div></div>`).join('') || '<span class="muted small">no links</span>'}`;
+}
+
+// ---------------------------------------------------------------- agent
+$('#quick').innerHTML = QUICK.map(q => `<button onclick="ask(${esc(JSON.stringify(q))})">${esc(q)}</button>`).join('');
+function md(text, cites) {
+  const known = new Set(cites.map(c => c.id));
+  const lines = esc(text).split('\n'); let html = '', inList = 0;
+  for (const raw of lines) {
+    const m = raw.match(/^(\s*)- (.*)$/);
+    if (m) { const depth = m[1].length >= 2 ? 2 : 1; while (inList < depth) { html += '<ul>'; inList++; } while (inList > depth) { html += '</ul>'; inList--; } html += `<li>${m[2]}</li>`; }
+    else { while (inList) { html += '</ul>'; inList--; } html += raw.trim() ? `<div>${raw}</div>` : '<div style="height:6px"></div>'; }
+  }
+  while (inList) { html += '</ul>'; inList--; }
+  html = html.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>').replace(/`([^`]+)`/g, '<code class="mono">$1</code>');
+  return html.replace(/\b([A-Z][A-Za-z]+:[A-Za-z0-9_.\-]+)/g, (s) => known.has(s) ? chip(s) : s);
+}
+function actionCard(a) {
+  const params = Object.entries(a.params).map(([k, v]) => `${k}=<span class="mono">${esc(v)}</span>${a.param_titles && a.param_titles[k] ? ` <span class="muted">(${esc(a.param_titles[k])})</span>` : ''}`).join(', ');
+  const checks = (a.prechecks || []).map(c => `<li data-mark="${c.ok ? '✓' : (c.blocking ? '✗' : '!')}" style="color:${c.ok ? 'var(--ok)' : (c.blocking ? 'var(--bad)' : 'var(--warn)')}">${esc(c.description)} <span class="muted">— ${esc(c.detail)}</span></li>`).join('');
+  const buttons = a.status === 'proposed' ? `<div class="row" style="margin-top:8px"><button class="btn small primary" onclick="decideAction('${a.id}','approve')">Approve & execute</button><button class="btn small danger" onclick="decideAction('${a.id}','reject')">Reject</button><span class="muted small">requires role ${a.required_role}</span></div>` : '';
+  const result = a.result ? `<div class="small" style="margin-top:6px">wrote <span class="mono">${esc(a.result.write.operation)} ${esc(a.result.write.system)}.${esc(a.result.write.table)}[${esc(a.result.write.key)}] ${esc(JSON.stringify(a.result.write.values))}</span> → re-synced ${a.result.object_id ? chip(a.result.object_id) : ''}</div>` : '';
+  return `<div class="actioncard" id="card-${a.id}"><div class="row" style="justify-content:space-between"><div><b>${esc(a.display_name || a.action_type)}</b> <span class="mono muted small">${esc(a.id)}</span></div>${statusPill(a.status)}</div>
+    <div class="small" style="margin-top:4px">${params}</div>${a.rationale ? `<div class="small muted">why: ${esc(a.rationale)}</div>` : ''}<ul class="checks">${checks}</ul>
+    <div class="small muted">proposed by ${esc(a.proposed_by)} · ${esc(a.proposed_at)}${a.decided_by ? ` · decided by ${esc(a.decided_by)}` : ''}${a.error ? ` · <span style="color:var(--bad)">${esc(a.error)}</span>` : ''}</div>${result}${buttons}</div>`;
+}
+async function ask(q) {
+  q = q || $('#question').value.trim(); if (!q) return; $('#question').value = '';
+  showTab('agent');
+  const chat = $('#chat');
+  chat.insertAdjacentHTML('beforeend', `<div class="msg user">${esc(q)}</div><div class="msg bot muted" id="thinking">thinking…</div>`); chat.scrollTop = chat.scrollHeight;
+  try {
+    const a = await api('/api/agent/ask', {method: 'POST', body: JSON.stringify({question: q})});
+    $('#thinking').remove();
+    const tools = [...new Set(a.steps.map(s => s.tool))].join(', ');
+    chat.insertAdjacentHTML('beforeend', `<div class="msg bot">${md(a.answer, a.citations)}${a.proposed_actions.map(actionCard).join('')}
+      <div class="foot">${a.planner} planner · intent <span class="mono">${esc(a.intent)}</span> · ${a.citations.length} cited objects · tools: ${esc(tools)}</div></div>`);
+    chat.scrollTop = chat.scrollHeight; loadStats();
+  } catch (e) { const t = $('#thinking'); if (t) t.textContent = 'error: ' + e.message; }
+}
+
+// ---------------------------------------------------------------- approvals
+async function decideAction(id, d) {
+  const note = d === 'reject' ? (prompt('Reason for rejection?') || '') : '';
+  const a = await api(`/api/actions/${id}/${d}`, {method: 'POST', body: JSON.stringify({note, execute: true})});
+  toast(`${id}: ${a.status}`);
+  document.querySelectorAll(`#card-${id}`).forEach(c => c.outerHTML = actionCard(a));
+  loadStats(); if ($('#tab-approvals').classList.contains('active')) loadActions();
+}
+async function loadActions() {
+  const st = $('#statusFilter').value;
+  const rows = await api('/api/actions' + (st ? `?status=${st}` : ''));
+  $('#actions').innerHTML = rows.length ? rows.map(actionCard).join('') : '<div class="empty">Queue is empty. Ask the agent “Which high priority tickets are unassigned?” to generate proposals.</div>';
+}
+
+// ---------------------------------------------------------------- audit
+async function loadAudit() {
+  const d = await api('/api/audit?limit=300');
+  $('#chain').innerHTML = d.chain_intact ? '<span class="pill ok">hash chain intact</span>' : '<span class="pill bad">hash chain BROKEN</span>';
+  $('#audit').innerHTML = `<table><tr><th>#</th><th>time</th><th>actor</th><th>role</th><th>event</th><th>entity</th><th>details</th></tr>${d.entries.map(e => `
+    <tr><td>${e.seq}</td><td class="small mono">${esc(e.ts)}</td><td>${esc(e.actor)}</td><td>${esc(e.role || '')}</td><td><span class="pill ${e.event.includes('executed') ? 'ok' : e.event.includes('denied') || e.event.includes('rejected') || e.event.includes('failed') ? 'bad' : ''}">${esc(e.event)}</span></td>
+    <td class="mono small">${esc(e.entity || '')}</td><td class="small"><details><summary class="muted">view</summary><pre>${esc(JSON.stringify(e.details, null, 2))}</pre></details></td></tr>`).join('')}</table>`;
+}
+
+loadStats().then(loadSources).catch(e => toast('failed to load: ' + e.message));
+</script>
+</body>
+</html>

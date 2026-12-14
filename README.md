@@ -1,0 +1,38 @@
+# Meridian Local
+
+Point it at your company's messy systems (SQLite, CSV exports, JSON/REST). Meridian works out the business data
+model on its own: object types, keys, which tables in different systems are the same thing, and how they link.
+Each finding comes with a confidence score and a plain-English reason. You approve it in minutes, then ask questions
+and get answers that cite the exact records. Any change it suggests waits for a person to approve it, and every step
+is in a tamper-evident audit log.
+
+It runs **entirely on your machine**. Bring your own AI key, or use the built-in offline mode. Your data never leaves.
+
+```sh
+pip install -e .
+meridian demo        # end to end on "Northwind Field Services": 3 systems, 7 types, 6 cross-system links
+meridian serve       # web UI at http://127.0.0.1:8000
+```
+
+## What it does today
+
+- **Discovery:** profiles every column (types, keys, uniqueness, emails, money, dates, status enums).
+- **Inference:** merges the same entity across systems (CRM accounts + ERP customers, even with different key
+  formats), infers links by value containment and naming, and generates typed actions from writable sources.
+- **Agent:** answers questions like "which customers are at risk of churning?" with citations, and proposes
+  actions without executing them.
+- **Governance:** roles, approval before any write-back, preconditions re-checked at approval, hash-chained audit log.
+
+## Known limits (from the design review in the Meridian plan)
+
+Real ERPs bring composite keys, history tables, soft deletes and small integer IDs that make naive link inference
+over-confident. The roadmap adds table-role classification, value-distribution checks, probabilistic entity
+resolution, and vendor fingerprints for common ERP and project-management products. Write-back is single-record
+and single-system by design.
+
+## Editions
+
+Community (this repo) is free and open source. Pro adds vendor-fingerprint packs, entity resolution, a metrics
+layer and scheduled briefs (license key).
+
+Part of the Meridian studio; built and maintained by Meridian's agent team, with every change reviewed.

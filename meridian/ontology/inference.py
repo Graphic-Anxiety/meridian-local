@@ -1,0 +1,367 @@
+"""Ontology inference - the heart of Meridian.
+
+Input: a discovery profile + live connectors. Output: an ``Ontology`` of object
+types, properties, links and actions, each with a confidence and rationale.
+
+Pipeline
+1. primary keys      uniqueness + completeness + naming + position
+2. object types      one candidate per table, then cross-system merge using
+                     concept/name similarity + normalized key overlap + label overlap
+3. properties        semantic types from discovery; equivalent columns in merged
+                     tables are unified when their values agree on matched entities
+4. links             value containment (raw, then normalized) x column-name similarity
+5. actions           generated from writable sources (see actions.py)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from ..connectors import Connector
+from ..discovery import ColumnProfile, DiscoveryProfile, TableProfile
+from ..llm import CONCEPTS, LLMBackend, TypeNamingRequest, concept_for, get_llm
+from ..utils import (ID_TOKENS, is_blank, key_format, normalize_key, normalize_org_name, plural, similarity,
+                     singular, title_case, tokens)
+from .actions import generate_actions
+from .models import LinkType, ObjectType, Ontology, PropertyDef, SourceRef, TableBinding
+
+MERGE_THRESHOLD = 0.6
+LINK_THRESHOLD = 0.55
+
+
+@dataclass
+class TableInfo:
+    profile: TableProfile
+    rows: list[dict[str, Any]]
+    writable: bool
+    pk: str = ""
+    pk_confidence: float = 0.0
+    pk_rationale: str = ""
+    norm_keys: set[str] = field(default_factory=set)
+    raw_keys: set[str] = field(default_factory=set)
+
+    @property
+    def ref(self) -> tuple[str, str]:
+        return (self.profile.source, self.profile.table)
+
+    @property
+    def label(self) -> str:
+        return f"{self.profile.source}.{self.profile.table}"
+
+    def values(self, col: str) -> list[Any]:
+        return [r.get(col) for r in self.rows if not is_blank(r.get(col)) and not isinstance(r.get(col), list)]
+
+    def title_column(self) -> str | None:
+        cols = self.profile.columns
+        for sem in ("name",):
+            c = next((c for c in cols if c.semantic_type == sem), None)
+            if c:
+                return c.name
+        c = next((c for c in cols if c.semantic_type == "free_text"), None)
+        return c.name if c else None
+
+
+# ----------------------------------------------------------------------------- keys
+def detect_primary_key(tp: TableProfile) -> tuple[str, float, str]:
+    single = singular(tp.table)
+    best: tuple[float, str, str] = (0.0, tp.columns[0].name, "fallback: first column")
+    for i, c in enumerate(tp.columns):
+        if c.null_rate > 0 or c.uniqueness < 1.0 or c.data_type in ("list", "float", "empty"):
+            continue
+        toks = set(tokens(c.name))
+        score, why = 0.5, ["100% unique, no nulls"]
+        if c.semantic_type == "id":
+            score += 0.25
+            why.append("identifier-shaped values")
+        if c.name.lower() == "id" or (toks & ID_TOKENS and (single in toks or any(similarity(t, single) > 0.8 for t in toks))) \
+                or c.name.lower() in ("sku", "key"):
+            score += 0.15
+            why.append(f"name '{c.name}' reads as this table's key")
+        elif toks & ID_TOKENS:
+            score += 0.07
+            why.append("id-like name")
+        if i == 0:
+            score += 0.1
+            why.append("first column")
+        if score > best[0]:
+            best = (min(score, 0.99), c.name, ", ".join(why))
+    return best[1], round(best[0], 2), best[2]
+
+
+# ------------------------------------------------------------------------ merging
+class _UnionFind:
+    def __init__(self, items: list[tuple[str, str]]) -> None:
+        self.p = {i: i for i in items}
+
+    def find(self, x: tuple[str, str]) -> tuple[str, str]:
+        while self.p[x] != x:
+            self.p[x] = self.p[self.p[x]]
+            x = self.p[x]
+        return x
+
+    def union(self, a: tuple[str, str], b: tuple[str, str]) -> None:
+        self.p[self.find(a)] = self.find(b)
+
+
+def _name_similarity(a: str, b: str) -> tuple[float, str]:
+    sa, sb = singular(a), singular(b)
+    ca, cb = concept_for(sa), concept_for(sb)
+    if ca and ca == cb:
+        return (1.0 if sa == sb else 0.9), f"'{a}' and '{b}' are the same business concept ({ca})"
+    return similarity(sa, sb), f"name similarity '{sa}'~'{sb}'"
+
+
+def _label_overlap(a: TableInfo, b: TableInfo) -> float:
+    ca, cb = a.title_column(), b.title_column()
+    if not ca or not cb:
+        return 0.0
+    na = {normalize_org_name(v) for v in a.values(ca)} - {""}
+    nb = {normalize_org_name(v) for v in b.values(cb)} - {""}
+    if not na or not nb:
+        return 0.0
+    return len(na & nb) / min(len(na), len(nb))
+
+
+def merge_score(a: TableInfo, b: TableInfo) -> dict[str, Any]:
+    name_sim, name_why = _name_similarity(a.profile.table, b.profile.table)
+    overlap = len(a.norm_keys & b.norm_keys) / max(1, min(len(a.norm_keys), len(b.norm_keys)))
+    label = _label_overlap(a, b)
+    gated = name_sim >= 0.6 or label >= 0.5
+    conf = 0.4 * name_sim + 0.35 * overlap + 0.25 * label if gated else 0.0
+    return {
+        "tables": [a.label, b.label], "name_similarity": round(name_sim, 3), "key_overlap": round(overlap, 3),
+        "label_overlap": round(label, 3), "confidence": round(conf, 3),
+        "rationale": f"{name_why}; {overlap:.0%} of keys overlap after normalization "
+                     f"(e.g. {next(iter(sorted(a.raw_keys)), '?')} ~ {next(iter(sorted(b.raw_keys)), '?')}); "
+                     f"{label:.0%} of display names match after stripping punctuation/suffixes",
+    }
+
+
+# --------------------------------------------------------------------- properties
+def _agreement(primary: TableInfo, other: TableInfo, pcol: str, ocol: str, sem: str) -> float:
+    pm = {normalize_key(r.get(primary.pk)): r.get(pcol) for r in primary.rows}
+    om = {normalize_key(r.get(other.pk)): r.get(ocol) for r in other.rows}
+    common = [k for k in pm if k in om and not is_blank(pm[k]) and not is_blank(om[k])]
+    if len(common) < 3:
+        return 0.0
+    norm = normalize_org_name if sem in ("name", "text") else (lambda v: str(v).strip().lower())
+    return sum(1 for k in common if norm(pm[k]) == norm(om[k])) / len(common)
+
+
+def _prop_from_column(type_name: str, t: TableInfo, c: ColumnProfile, name: str) -> PropertyDef:
+    is_key = c.name == t.pk
+    rationale = (f"{c.semantic_type} (confidence {c.semantic_confidence:.2f}) from {t.label}.{c.name}: "
+                 f"type {c.data_type}, {c.null_rate:.0%} null, {c.uniqueness:.0%} unique, {c.cardinality} distinct")
+    if c.dominant_pattern and c.semantic_type == "id":
+        rationale += f", pattern {c.dominant_pattern}"
+    data_type = "float" if c.semantic_type == "money" else c.data_type
+    return PropertyDef(
+        id=f"prop:{type_name}.{name}", name=name, display_name=title_case(name), data_type=data_type,
+        semantic_type=c.semantic_type, sources=[SourceRef(system=t.profile.source, table=t.profile.table, column=c.name)],
+        is_key=is_key, confidence=round(max(c.semantic_confidence, 0.99 if is_key else 0), 2), rationale=rationale,
+        enum_values=[v for v, _ in c.top_values] if c.semantic_type == "enum" else [],
+    )
+
+
+def build_properties(type_name: str, group: list[TableInfo]) -> tuple[list[PropertyDef], str]:
+    primary, others = group[0], group[1:]
+    props: list[PropertyDef] = []
+    by_name: dict[str, PropertyDef] = {}
+    for c in primary.profile.columns:
+        p = _prop_from_column(type_name, primary, c, c.name)
+        props.append(p)
+        by_name[p.name] = p
+    for t in others:
+        for c in t.profile.columns:
+            if c.name != t.pk:
+                best, best_score = None, 0.0
+                for pc in primary.profile.columns:
+                    if pc.name == primary.pk:
+                        continue
+                    compatible = pc.semantic_type == c.semantic_type or {pc.semantic_type, c.semantic_type} <= {"name", "text"}
+                    if not compatible:
+                        continue
+                    score = _agreement(primary, t, pc.name, c.name, c.semantic_type)
+                    if score > best_score:
+                        best, best_score = pc, score
+                if best is not None and best_score >= 0.6:
+                    p = by_name[best.name]
+                    p.sources.append(SourceRef(system=t.profile.source, table=t.profile.table, column=c.name))
+                    p.rationale += (f"; unified with {t.label}.{c.name} - values agree on {best_score:.0%} of "
+                                    f"matched {type_name} records (survivorship: {primary.label} wins conflicts)")
+                    continue
+            name = c.name if c.name not in by_name else f"{singular(t.profile.table)}_{c.name}"
+            p = _prop_from_column(type_name, t, c, name)
+            props.append(p)
+            by_name[name] = p
+    title_col = primary.title_column()
+    title = next((p.name for p in props if title_col and p.sources[0].column == title_col and p.sources[0].table == primary.profile.table), None)
+    if title is None:
+        title = next(p.name for p in props if p.is_key)
+    for p in props:
+        p.is_title = p.name == title
+    return props, title
+
+
+# -------------------------------------------------------------------------- links
+def _type_vocabulary(ot: ObjectType, infos: dict[tuple[str, str], TableInfo]) -> set[str]:
+    vocab = {ot.name.lower()} | CONCEPTS.get(ot.name, set())
+    for b in ot.bindings:
+        vocab.add(singular(b.table))
+        vocab |= set(tokens(b.primary_key)) - ID_TOKENS
+    return vocab
+
+
+def _column_name_similarity(col: str, ot: ObjectType, vocab: set[str]) -> tuple[float, str]:
+    toks = [t for t in tokens(col) if t not in ID_TOKENS]
+    best, why = 0.0, ""
+    for t in toks:
+        if concept_for(t) == ot.name:
+            return 1.0, f"'{t}' is a synonym of {ot.name}"
+        for v in vocab:
+            s = similarity(singular(t), v)
+            if s > best:
+                best, why = s, f"'{t}'~'{v}'"
+    return best, why
+
+
+def infer_links(types: list[ObjectType], infos: dict[tuple[str, str], TableInfo]) -> list[LinkType]:
+    links: list[LinkType] = []
+    type_keys: dict[str, tuple[set[str], set[str]]] = {}
+    for ot in types:
+        raw, norm = set(), set()
+        for b in ot.bindings:
+            raw |= infos[(b.system, b.table)].raw_keys
+            norm |= infos[(b.system, b.table)].norm_keys
+        type_keys[ot.name] = (raw, norm)
+    vocabs = {ot.name: _type_vocabulary(ot, infos) for ot in types}
+
+    for ot in types:
+        for b in ot.bindings:
+            info = infos[(b.system, b.table)]
+            for c in info.profile.columns:
+                toks = set(tokens(c.name))
+                id_like = c.semantic_type == "id" or bool(toks & ID_TOKENS) or "sku" in toks
+                if c.name == b.primary_key or not id_like or c.data_type in ("list", "float"):
+                    continue
+                vals = info.values(c.name)
+                if not vals:
+                    continue
+                raw_vals = {str(v) for v in vals}
+                norm_vals = {normalize_key(v) for v in vals} - {None}
+                candidates = []
+                for target in types:
+                    traw, tnorm = type_keys[target.name]
+                    raw_c = len(raw_vals & traw) / len(raw_vals)
+                    norm_c = len(norm_vals & tnorm) / max(1, len(norm_vals))
+                    containment = max(raw_c, 0.95 * norm_c)
+                    name_sim, why = _column_name_similarity(c.name, target, vocabs[target.name])
+                    if target.name == ot.name and name_sim < 0.9:
+                        continue
+                    if containment < 0.5 or (name_sim < 0.5 and raw_c < 0.98):
+                        continue
+                    score = 0.55 * containment + 0.45 * name_sim
+                    candidates.append((score, target, containment, raw_c, norm_c, name_sim, why))
+                if not candidates:
+                    continue
+                candidates.sort(key=lambda x: -x[0])
+                score, target, containment, raw_c, norm_c, name_sim, why = candidates[0]
+                if score < LINK_THRESHOLD:
+                    continue
+                runner = (f"; next best target {candidates[1][1].name} scored {candidates[1][0]:.2f}"
+                          if len(candidates) > 1 else "")
+                dangling = len(norm_vals - type_keys[target.name][1])
+                sample = sorted(raw_vals)[0]
+                how = (f"{raw_c:.0%} of distinct values match {target.name} keys exactly" if raw_c >= 0.5 else
+                       f"{norm_c:.0%} of distinct values match {target.name} keys after normalization "
+                       f"('{sample}' -> '{normalize_key(sample)}')")
+                fwd = target.name.lower()
+                if any(l.source_type == ot.name and l.name == fwd for l in links):
+                    fwd = "_".join(t for t in tokens(c.name) if t not in ID_TOKENS) or c.name
+                links.append(LinkType(
+                    id=f"link:{ot.name}.{fwd}", name=fwd, reverse_name=plural(ot.name.lower()),
+                    source_type=ot.name, target_type=target.name,
+                    via=SourceRef(system=b.system, table=b.table, column=c.name),
+                    cardinality="one_to_one" if c.uniqueness >= 0.999 else "many_to_one",
+                    containment=round(containment, 3), name_similarity=round(name_sim, 3),
+                    value_format=key_format(vals), nullable=c.null_rate > 0,
+                    confidence=round(min(score, 0.99), 2),
+                    rationale=f"{how}; column name match {why} ({name_sim:.2f})"
+                              + (f"; {dangling} dangling value(s)" if dangling else "") + runner,
+                ))
+                for p in ot.properties:
+                    if any(s.system == b.system and s.table == b.table and s.column == c.name for s in p.sources):
+                        p.is_foreign_key = True
+    return links
+
+
+# --------------------------------------------------------------------------- main
+def infer_ontology(profile: DiscoveryProfile, connectors: dict[str, Connector], llm: LLMBackend | None = None,
+                   company: str = "") -> Ontology:
+    llm = llm or get_llm()
+    infos: dict[tuple[str, str], TableInfo] = {}
+    for sp in profile.sources:
+        for tp in sp.tables:
+            info = TableInfo(profile=tp, rows=connectors[sp.name].read_rows(tp.table), writable=sp.writable)
+            info.pk, info.pk_confidence, info.pk_rationale = detect_primary_key(tp)
+            info.raw_keys = {str(v) for v in info.values(info.pk)}
+            info.norm_keys = {normalize_key(v) for v in info.values(info.pk)} - {None}
+            infos[info.ref] = info
+
+    # cross-system merge candidates
+    refs = list(infos)
+    uf = _UnionFind(refs)
+    evidence: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for i, a in enumerate(refs):
+        for b in refs[i + 1:]:
+            if a[0] == b[0]:
+                continue  # tables in the same system are distinct entities by construction
+            m = merge_score(infos[a], infos[b])
+            if m["confidence"] >= MERGE_THRESHOLD:
+                uf.union(a, b)
+                evidence.setdefault(a, []).append(m)
+    groups: dict[tuple[str, str], list[TableInfo]] = {}
+    for r in refs:
+        groups.setdefault(uf.find(r), []).append(infos[r])
+
+    types: list[ObjectType] = []
+    for members in groups.values():
+        members.sort(key=lambda t: (-len(t.profile.columns), -t.profile.row_count))
+        merged = len(members) > 1
+        primary = members[0]
+        req = TypeNamingRequest(tables=[m.ref for m in members],
+                                columns=[c.name for m in members for c in m.profile.columns],
+                                samples={c.name: c.sample_values[:3] for c in primary.profile.columns},
+                                primary_key=primary.pk)
+        naming = llm.name_object_type(req)
+        name = naming.name
+        if any(t.name == name for t in types):
+            name = f"{name}{title_case(primary.profile.source).replace(' ', '')}"
+        props, title = build_properties(name, members)
+        ev = [e for m in members for e in evidence.get(m.ref, [])]
+        pk_conf = sum(m.pk_confidence for m in members) / len(members)
+        if merged:
+            merge_conf = max(e["confidence"] for e in ev) if ev else MERGE_THRESHOLD
+            conf = 0.45 * pk_conf + 0.25 * naming.confidence + 0.3 * merge_conf
+            why = (f"MERGED {len(members)} tables across systems: {ev[0]['rationale'] if ev else ''}. "
+                   f"Named '{name}': {naming.rationale}. Key {primary.pk}: {primary.pk_rationale}")
+        else:
+            conf = 0.6 * pk_conf + 0.4 * naming.confidence
+            why = f"Named '{name}': {naming.rationale}. Key {primary.pk}: {primary.pk_rationale}"
+        bindings = [TableBinding(system=m.profile.source, table=m.profile.table, primary_key=m.pk,
+                                 key_format=key_format(m.values(m.pk)), role="primary" if m is primary else "merged",
+                                 row_count=m.profile.row_count, writable=m.writable) for m in members]
+        key_prop = next(p.name for p in props if p.is_key and p.sources[0].table == primary.profile.table)
+        types.append(ObjectType(
+            id=f"type:{name}", name=name, plural=plural(name), display_name=title_case(name),
+            description=naming.description, bindings=bindings, key_property=key_prop, title_property=title,
+            properties=props, merge_evidence=ev, confidence=round(min(conf, 0.99), 2), rationale=why,
+        ))
+
+    links = infer_links(types, infos)
+    onto = Ontology(company=company, generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    generator=llm.name, object_types=types, link_types=links)
+    onto.action_types = generate_actions(onto, {k: v.profile for k, v in infos.items()},
+                                         {k: v.rows for k, v in infos.items()})
+    return onto
