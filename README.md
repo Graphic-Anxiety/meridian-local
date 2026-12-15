@@ -6,7 +6,15 @@ Each finding comes with a confidence score and a plain-English reason. You appro
 and get answers that cite the exact records. Any change it suggests waits for a person to approve it, and every step
 is in a tamper-evident audit log.
 
-It runs **entirely on your machine**. Bring your own AI key, or use the built-in offline mode. Your data never leaves.
+It runs **entirely on your machine**. Pick any model:
+
+| Setting | Model | Your data |
+| --- | --- | --- |
+| nothing set | built-in offline mode | never leaves your machine |
+| `MERIDIAN_LLM_BASE_URL=http://localhost:11434/v1` | a local Ollama model | never leaves your machine |
+| `OPENROUTER_API_KEY` | free DeepSeek via OpenRouter | column names only; row values are withheld because free tiers may log prompts (`MERIDIAN_ALLOW_SAMPLES=1` to allow) |
+| `GROQ_API_KEY` or `GEMINI_API_KEY` | free tiers | same as above |
+| `ANTHROPIC_API_KEY` | Claude | sent under your Anthropic account terms |
 
 ```sh
 pip install -e .

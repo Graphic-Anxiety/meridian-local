@@ -5,8 +5,13 @@ Two backends implement the same small interface:
 * ``HeuristicBackend`` - deterministic, offline. Names types from a business
   lexicon and returns ``None`` from ``run_agent`` so the rule-based planner runs.
 * ``AnthropicBackend`` - used when ANTHROPIC_API_KEY is set and the ``anthropic``
-  SDK is installed. Any API failure falls back to the heuristic result, so the
-  product never hard-depends on network access.
+  SDK is installed.
+* ``OpenAICompatBackend`` - any OpenAI-compatible chat endpoint, stdlib only: a local Ollama model
+  (fully offline, nothing leaves the machine), OpenRouter free models (DeepSeek first), Groq or Gemini.
+Any API failure falls back to the heuristic result, so the product never hard-depends on network access.
+
+Privacy: hosted free tiers may log or train on prompts, so for those providers Meridian sends column names
+but NOT sample values from your data unless you set MERIDIAN_ALLOW_SAMPLES=1. Local models get everything.
 """
 from __future__ import annotations
 
@@ -196,6 +201,99 @@ class AnthropicBackend:
             return None
 
 
+class OpenAICompatBackend(AnthropicBackend):
+    """OpenAI-compatible /chat/completions with tool calling, via urllib (no SDK needed)."""
+    name = "openai_compat"
+
+    def __init__(self, base_url: str, api_key: str | None, model: str, label: str, may_train: bool) -> None:
+        self.base_url, self.api_key, self.model, self.label = base_url.rstrip("/"), api_key, model, label
+        self.may_train = may_train and os.environ.get("MERIDIAN_ALLOW_SAMPLES") != "1"
+        self.fallback = HeuristicBackend()
+        self._broken = False
+
+    def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
+        import urllib.request
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        req = urllib.request.Request(f"{self.base_url}/chat/completions", data=json.dumps(payload).encode(),
+                                     headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read())
+
+    def _text(self, prompt: str, max_tokens: int = 400) -> str:
+        out = self._post({"model": self.model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]})
+        return out["choices"][0]["message"].get("content") or ""
+
+    def name_object_type(self, req: TypeNamingRequest) -> TypeNaming:
+        if self.may_train:                       # hosted free tier: never send row values
+            req = TypeNamingRequest(tables=req.tables, columns=req.columns, samples={}, primary_key=req.primary_key)
+        t = super().name_object_type(req)
+        return TypeNaming(t.name, t.description, t.confidence, t.rationale.replace(f"({self.model})", f"({self.label}:{self.model})"),
+                          t.backend.replace("llm:", f"llm:{self.label}:"))
+
+    def run_agent(self, question: str, system: str, tools: list[dict[str, Any]],
+                  execute: ToolExecutor, max_steps: int = 8) -> AgentRun | None:
+        if self._broken:
+            return None
+        fns = [{"type": "function", "function": {"name": t["name"], "description": t.get("description", ""),
+                                                 "parameters": t.get("input_schema", {"type": "object"})}} for t in tools]
+        msgs: list[dict[str, Any]] = [{"role": "system", "content": system}, {"role": "user", "content": question}]
+        calls: list[dict[str, Any]] = []
+        try:
+            for _ in range(max_steps):
+                m = self._post({"model": self.model, "max_tokens": 1500, "messages": msgs, "tools": fns})["choices"][0]["message"]
+                msgs.append({k: v for k, v in m.items() if k in ("role", "content", "tool_calls")})
+                tcs = m.get("tool_calls") or []
+                if not tcs:
+                    return AgentRun(answer=(m.get("content") or "").strip(), tool_calls=calls)
+                for tc in tcs:
+                    fn = tc["function"]
+                    try:
+                        args = json.loads(fn.get("arguments") or "{}")
+                        out = execute(fn["name"], args)
+                    except Exception as exc:
+                        args, out = {}, {"error": str(exc)}
+                    if self.may_train and isinstance(out, (dict, list)):
+                        out = {"note": "row values withheld from a hosted free model; set MERIDIAN_ALLOW_SAMPLES=1 to allow",
+                               "shape": type(out).__name__, "size": len(out)}
+                    calls.append({"tool": fn["name"], "input": args, "output": out})
+                    msgs.append({"role": "tool", "tool_call_id": tc.get("id", fn["name"]),
+                                 "content": json.dumps(out, default=str)[:12000]})
+            return AgentRun(answer="(stopped after max tool steps)", tool_calls=calls)
+        except Exception as exc:
+            log.warning("LLM agent failed, falling back to rule planner: %s", exc)
+            self._broken = True
+            return None
+
+
+# (env var for key, base url, default model, label, may train on inputs) in preference order after Anthropic
+OPENAI_COMPAT = [
+    ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", "deepseek/deepseek-v4-flash:free", "openrouter", True),
+    ("GROQ_API_KEY", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "groq", True),
+    ("GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash", "gemini", True),
+]
+
+
+def _select_backend() -> LLMBackend:
+    model = os.environ.get("MERIDIAN_MODEL")
+    base = os.environ.get("MERIDIAN_LLM_BASE_URL")          # e.g. http://localhost:11434/v1 for Ollama
+    if base:
+        local = "localhost" in base or "127.0.0.1" in base
+        return OpenAICompatBackend(base, os.environ.get("MERIDIAN_LLM_API_KEY"), model or "llama3.1",
+                                   "local" if local else "custom", may_train=not local)
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if key:
+        try:
+            return AnthropicBackend(key, model or DEFAULT_MODEL)
+        except ImportError:
+            log.warning("ANTHROPIC_API_KEY set but `anthropic` not installed; trying other providers")
+    for env, url, default, label, train in OPENAI_COMPAT:
+        if os.environ.get(env):
+            return OpenAICompatBackend(url, os.environ[env], model or default, label, may_train=train)
+    return HeuristicBackend()
+
+
 _backend: LLMBackend | None = None
 
 
@@ -206,17 +304,9 @@ def get_llm(force_heuristic: bool | None = None) -> LLMBackend:
     if offline:
         return HeuristicBackend()
     if _backend is None:
-        key = os.environ.get("ANTHROPIC_API_KEY")
-        if key:
-            try:
-                _backend = AnthropicBackend(key, os.environ.get("MERIDIAN_MODEL", DEFAULT_MODEL))
-            except ImportError:
-                log.warning("ANTHROPIC_API_KEY set but `anthropic` not installed; using heuristic backend")
-                _backend = HeuristicBackend()
-        else:
-            _backend = HeuristicBackend()
+        _backend = _select_backend()
     return _backend
 
 
-__all__ = ["get_llm", "LLMBackend", "HeuristicBackend", "AnthropicBackend", "TypeNamingRequest",
+__all__ = ["get_llm", "LLMBackend", "HeuristicBackend", "AnthropicBackend", "OpenAICompatBackend", "TypeNamingRequest",
            "TypeNaming", "AgentRun", "CONCEPTS", "concept_for", "tokens"]
