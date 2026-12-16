@@ -21,7 +21,8 @@ from typing import Any
 
 from ..connectors import Connector
 from ..discovery import ColumnProfile, DiscoveryProfile, TableProfile
-from ..llm import CONCEPTS, LLMBackend, TypeNamingRequest, concept_for, get_llm
+from ..llm import CONCEPTS, LLMBackend, TypeNaming, TypeNamingRequest, concept_for, get_llm
+from ..vendors import detect_vendor, table_concept
 from ..utils import (ID_TOKENS, composite_key, detect_soft_delete, is_blank, key_format, normalize_composite_key, normalize_key,
                      normalize_org_name, plural, similarity, singular, title_case, tokens)
 from .actions import generate_actions
@@ -51,6 +52,8 @@ class TableInfo:
     role: str = "entity"
     role_rationale: str = ""
     key_columns: list[str] = field(default_factory=list)  # set only for composite keys
+    vendor: str = ""       # recognized source system (Salesforce, QuickBooks, ...), "" if none
+    vendor_concept: str = ""  # concept that vendor uses for this table
 
     @property
     def composite(self) -> bool:
@@ -288,6 +291,12 @@ def _label_overlap(a: TableInfo, b: TableInfo) -> float:
 
 def merge_score(a: TableInfo, b: TableInfo) -> dict[str, Any]:
     name_sim, name_why = _name_similarity(a.profile.table, b.profile.table)
+    if a.vendor_concept and b.vendor_concept:   # both tables recognized from a vendor's own vocabulary
+        if a.vendor_concept == b.vendor_concept:
+            name_sim, name_why = 1.0, (f"{a.vendor} '{a.profile.table}' and {b.vendor} '{b.profile.table}' are both "
+                                       f"{a.vendor_concept}")
+        else:
+            name_sim, name_why = 0.0, f"vendors call these different things ({a.vendor_concept} vs {b.vendor_concept})"
     overlap = len(a.norm_keys & b.norm_keys) / max(1, min(len(a.norm_keys), len(b.norm_keys)))
     label = _label_overlap(a, b)
     gated = name_sim >= 0.6 or label >= 0.5
@@ -587,8 +596,11 @@ def infer_ontology(profile: DiscoveryProfile, connectors: dict[str, Connector], 
     llm = llm or get_llm()
     infos: dict[tuple[str, str], TableInfo] = {}
     for sp in profile.sources:
+        found = detect_vendor([c.name for tp in sp.tables for c in tp.columns])
         for tp in sp.tables:
             info = TableInfo(profile=tp, rows=connectors[sp.name].read_rows(tp.table), writable=sp.writable)
+            if found:
+                info.vendor, info.vendor_concept = found[0].name, table_concept(found[0], tp.table) or ""
             info.pk, info.pk_confidence, info.pk_rationale = detect_primary_key(tp)
             if info.pk_confidence == 0.0:  # no single column is a key: look for a column combination
                 comp = detect_composite_key(tp, info.rows)
@@ -629,6 +641,9 @@ def infer_ontology(profile: DiscoveryProfile, connectors: dict[str, Connector], 
                                 samples={c.name: c.sample_values[:3] for c in primary.profile.columns},
                                 primary_key=primary.pk)
         naming = llm.name_object_type(req)
+        if primary.vendor_concept:   # the vendor's own table vocabulary beats a guess
+            naming = TypeNaming(name=primary.vendor_concept, description=naming.description, confidence=0.95,
+                                rationale=f"recognized {primary.vendor} table '{primary.profile.table}'")
         name = naming.name
         if any(t.name == name for t in types):
             name = f"{name}{title_case(primary.profile.source).replace(' ', '')}"
