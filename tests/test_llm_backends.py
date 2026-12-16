@@ -19,10 +19,13 @@ def test_no_keys_means_heuristic():
     assert isinstance(llm.get_llm(), llm.HeuristicBackend)
 
 
-def test_openrouter_free_deepseek_by_default(monkeypatch):
+def test_openrouter_key_gives_a_chain_of_current_free_models(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "x")
     b = llm.get_llm()
-    assert isinstance(b, llm.OpenAICompatBackend) and b.model == "deepseek/deepseek-v4-flash:free" and b.may_train
+    assert isinstance(b, llm.ChainBackend)
+    models = [x.model for x in b.backends if isinstance(x, llm.OpenAICompatBackend)]
+    assert models == ["z-ai/glm-5.3:free", "google/gemma-4-31b-it:free"] and all(
+        x.may_train for x in b.backends if isinstance(x, llm.OpenAICompatBackend))
 
 
 def test_local_ollama_gets_samples(monkeypatch):

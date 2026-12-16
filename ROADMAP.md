@@ -6,7 +6,7 @@
 - [x] 3 Screen (meridian/web/index.html via `meridian serve`); TODO: check mobile layout and XSS safety
 - [x] 4 Self-improving (learns from approvals/rejections)
 - [x] 5 Self-healing (model chain; clear errors)
-- [ ] 6 Free AI chain uses current free ids and sets aside retired models (OPENAI_COMPAT list may be stale)
+- [x] 6 Free AI chain with current free ids (two models per provider, each a fallback link)
 - [x] 7 Private by default (samples withheld from hosted free tiers)
 - [ ] 8 Scheduled runs: add a cron recipe / `meridian watch` to re-scan sources and report changes
 - [x] 9 Docs

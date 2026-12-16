@@ -268,10 +268,15 @@ class OpenAICompatBackend(AnthropicBackend):
 
 
 # (env var for key, base url, default model, label, may train on inputs) in preference order after Anthropic
+# Free models, best first (ids checked 2026-12-16). Each is its own link in the chain, so a retired or busy model
+# hands over to the next one instead of ending AI help for the session.
 OPENAI_COMPAT = [
-    ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", "deepseek/deepseek-v4-flash:free", "openrouter", True),
-    ("GROQ_API_KEY", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "groq", True),
-    ("GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash", "gemini", True),
+    ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", "z-ai/glm-5.3:free", "openrouter", True),
+    ("GROQ_API_KEY", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "groq", True),
+    ("GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.6-flash", "gemini", True),
+    ("OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", "google/gemma-4-31b-it:free", "openrouter", True),
+    ("GROQ_API_KEY", "https://api.groq.com/openai/v1", "qwen/qwen3.8-27b", "groq", True),
+    ("GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite", "gemini", True),
 ]
 
 
