@@ -1,0 +1,20 @@
+# Meridian Local roadmap
+
+## Done
+- Discovery, ontology inference (types, cross-system merges, links, actions) with confidence and rationale.
+- Learns from reviews: decisions persist across re-scans, confidence recalibrates from past approvals/rejections.
+- Table roles (entity/history/junction/lookup), small-integer key guard, soft-delete detection, composite keys and
+  composite foreign keys, self-healing model chain (next provider on failure, offline heuristic last).
+- Governance: roles, approvals before write-back, hash-chained audit log. Agent answers with citations.
+
+## Next
+1. Write-back for composite-keyed tables (connectors update by one key column today).
+2. Probabilistic entity resolution: fuzzy name + address matching with a review queue for borderline pairs.
+3. Vendor fingerprints for common systems (QuickBooks, NetSuite, Salesforce exports) to name types instantly.
+4. Cross-system merges for composite-keyed tables (today they rest on names and labels only).
+5. Optional Switchboard backend for the agent (free-first routing, shared learning).
+
+## Notes for next run
+- Tests: `python -m pytest -q` (36 pass). Demo must stay at 7 types and 6 cross-system links: `python -m meridian demo`.
+- Inference lives in meridian/ontology/inference.py; materialization in meridian/store.py; learning in meridian/learning.py.
+- Public repo with GitHub CI on 3.11-3.13: check the run after pushing.
