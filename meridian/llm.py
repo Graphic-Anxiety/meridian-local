@@ -275,23 +275,74 @@ OPENAI_COMPAT = [
 ]
 
 
-def _select_backend() -> LLMBackend:
+class ChainBackend:
+    """Several backends in preference order. When one fails (rate limit, outage, bad key) the next takes over,
+    so one hiccup no longer drops the whole session to the offline planner. The heuristic is always last."""
+
+    def __init__(self, backends: list[LLMBackend]) -> None:
+        self.backends = [b for b in backends if not isinstance(b, HeuristicBackend)] + [HeuristicBackend()]
+
+    @property
+    def name(self) -> str:
+        return self._live().name
+
+    @property
+    def model(self) -> str:
+        return getattr(self._live(), "model", "heuristic")
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    def _live(self) -> LLMBackend:
+        return next(b for b in self.backends if b.available)
+
+    def name_object_type(self, req: TypeNamingRequest) -> TypeNaming:
+        for b in self.backends:
+            if not b.available:
+                continue
+            out = b.name_object_type(req)
+            if b.available or isinstance(b, HeuristicBackend):   # a backend that broke returned its fallback
+                return out
+        return HeuristicBackend().name_object_type(req)
+
+    def run_agent(self, question: str, system: str, tools: list[dict[str, Any]],
+                  execute: ToolExecutor, max_steps: int = 8) -> AgentRun | None:
+        for b in self.backends:
+            if not b.available or isinstance(b, HeuristicBackend):
+                continue
+            run = b.run_agent(question, system, tools, execute, max_steps)
+            if run is not None:
+                return run
+        return None
+
+
+def _candidates() -> list[LLMBackend]:
     model = os.environ.get("MERIDIAN_MODEL")
+    out: list[LLMBackend] = []
     base = os.environ.get("MERIDIAN_LLM_BASE_URL")          # e.g. http://localhost:11434/v1 for Ollama
     if base:
         local = "localhost" in base or "127.0.0.1" in base
-        return OpenAICompatBackend(base, os.environ.get("MERIDIAN_LLM_API_KEY"), model or "llama3.1",
-                                   "local" if local else "custom", may_train=not local)
+        out.append(OpenAICompatBackend(base, os.environ.get("MERIDIAN_LLM_API_KEY"), model or "llama3.1",
+                                       "local" if local else "custom", may_train=not local))
     key = os.environ.get("ANTHROPIC_API_KEY")
     if key:
         try:
-            return AnthropicBackend(key, model or DEFAULT_MODEL)
+            out.append(AnthropicBackend(key, model or DEFAULT_MODEL))
         except ImportError:
             log.warning("ANTHROPIC_API_KEY set but `anthropic` not installed; trying other providers")
     for env, url, default, label, train in OPENAI_COMPAT:
         if os.environ.get(env):
-            return OpenAICompatBackend(url, os.environ[env], model or default, label, may_train=train)
-    return HeuristicBackend()
+            out.append(OpenAICompatBackend(url, os.environ[env], (model if not out else None) or default, label,
+                                           may_train=train))
+    return out
+
+
+def _select_backend() -> LLMBackend:
+    c = _candidates()
+    if not c:
+        return HeuristicBackend()
+    return c[0] if len(c) == 1 else ChainBackend(c)
 
 
 _backend: LLMBackend | None = None
@@ -308,5 +359,5 @@ def get_llm(force_heuristic: bool | None = None) -> LLMBackend:
     return _backend
 
 
-__all__ = ["get_llm", "LLMBackend", "HeuristicBackend", "AnthropicBackend", "OpenAICompatBackend", "TypeNamingRequest",
+__all__ = ["get_llm", "LLMBackend", "HeuristicBackend", "AnthropicBackend", "OpenAICompatBackend", "ChainBackend", "TypeNamingRequest",
            "TypeNaming", "AgentRun", "CONCEPTS", "concept_for", "tokens"]

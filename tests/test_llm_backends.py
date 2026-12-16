@@ -71,3 +71,37 @@ def test_failure_falls_back(monkeypatch):
     b = llm.OpenAICompatBackend("https://x/v1", "k", "m", "groq", may_train=True)
     assert b.run_agent("q", "s", [], lambda *a: None) is None
     assert b.name_object_type(llm.TypeNamingRequest(tables=[("crm", "accounts")], columns=["id"])).name == "Customer"
+
+
+def test_chain_moves_to_next_backend_when_one_breaks():
+    from meridian.llm import ChainBackend, HeuristicBackend, TypeNamingRequest
+
+    class Flaky:
+        name, model = "flaky", "f"
+
+        def __init__(self, fail):
+            self.fail, self._broken, self.used = fail, False, 0
+
+        @property
+        def available(self):
+            return not self._broken
+
+        def name_object_type(self, req):
+            self.used += 1
+            if self.fail:
+                self._broken = True
+            return HeuristicBackend().name_object_type(req)
+
+        def run_agent(self, *a, **k):
+            self.used += 1
+            if self.fail:
+                self._broken = True
+                return None
+            return "ran"
+
+    a, b = Flaky(True), Flaky(False)
+    chain = ChainBackend([a, b])
+    req = TypeNamingRequest(tables=[("crm", "accounts")], columns=["account_id", "name"], samples={}, primary_key="account_id")
+    chain.name_object_type(req)
+    assert a.used == 1 and b.used == 1 and chain.name == "flaky"
+    assert chain.run_agent("q", "s", [], lambda n, i: {}) == "ran" and a.used == 1   # broken one is skipped

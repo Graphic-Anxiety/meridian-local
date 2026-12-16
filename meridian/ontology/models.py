@@ -45,6 +45,7 @@ class TableBinding(BaseModel):
     role: Literal["primary", "merged"] = "primary"
     row_count: int = 0
     writable: bool = False
+    table_role: Literal["entity", "history", "junction", "lookup"] = "entity"
 
 
 class PropertyDef(Element):

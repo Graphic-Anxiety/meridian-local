@@ -9,6 +9,7 @@ from typing import Any
 from .agent import Agent, AgentAnswer, AgentTools
 from .discovery import DiscoveryProfile, discover
 from .governance import Governance
+from .learning import Learner
 from .llm import LLMBackend, get_llm
 from .mockdata import generate
 from .ontology import Ontology, infer_ontology
@@ -23,12 +24,13 @@ class Meridian:
         self.ws = Workspace(home)
         self.llm = llm or get_llm()
         self._ontology: Ontology | None = None
+        self.last_learning: dict[str, int] = {}
 
     # ------------------------------------------------------------ stages
     def init(self, seed: int = 42) -> dict[str, Any]:
         """Generate the Northwind mock systems (wipes previous workspace state)."""
         if self.ws.home.exists():
-            for name in ("sources", "profile.json", "ontology.yaml", "meridian.db"):
+            for name in ("sources", "profile.json", "ontology.yaml", "meridian.db", "feedback.json"):
                 p = self.ws.home / name
                 if p.is_dir():
                     shutil.rmtree(p)
@@ -50,8 +52,12 @@ class Meridian:
 
     def infer(self) -> Ontology:
         onto = infer_ontology(self.profile(), self.ws.connectors(), self.llm, company=self.ws.company)
+        self.last_learning = self.learner().apply(onto)
         self.save_ontology(onto)
         return onto
+
+    def learner(self) -> Learner:
+        return Learner(self.ws.home / "feedback.json")
 
     @property
     def ontology(self) -> Ontology:
@@ -75,6 +81,15 @@ class Meridian:
         onto = self.ontology
         onto.set_status(element_id, status)
         self.save_ontology(onto)
+        el = onto.element(element_id)
+        learner = self.learner()
+        if status == "proposed":                 # a reset withdraws the earlier decision
+            from .learning import signature
+            sig = signature(el)
+            learner.items = [i for i in learner.items if i["signature"] != sig]
+            learner.save()
+        else:
+            learner.record(el, status)           # only explicit human decisions teach it, never bulk auto-approve
 
     def build(self, auto_approve: float | None = DEFAULT_APPROVE_THRESHOLD) -> dict[str, Any]:
         onto = self.ontology

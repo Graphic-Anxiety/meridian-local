@@ -28,6 +28,8 @@ from .models import LinkType, ObjectType, Ontology, PropertyDef, SourceRef, Tabl
 
 MERGE_THRESHOLD = 0.6
 LINK_THRESHOLD = 0.55
+HISTORY_TOKENS = {"valid", "effective", "history", "hist", "snapshot", "version", "changed", "audit", "as_of", "asof",
+                  "superseded", "revision"}
 
 
 @dataclass
@@ -40,6 +42,8 @@ class TableInfo:
     pk_rationale: str = ""
     norm_keys: set[str] = field(default_factory=set)
     raw_keys: set[str] = field(default_factory=set)
+    role: str = "entity"
+    role_rationale: str = ""
 
     @property
     def ref(self) -> tuple[str, str]:
@@ -87,6 +91,46 @@ def detect_primary_key(tp: TableProfile) -> tuple[str, float, str]:
         if score > best[0]:
             best = (min(score, 0.99), c.name, ", ".join(why))
     return best[1], round(best[0], 2), best[2]
+
+
+# -------------------------------------------------------------------- table roles
+def _id_like(c: ColumnProfile) -> bool:
+    return c.semantic_type == "id" or bool(set(tokens(c.name)) & ID_TOKENS)
+
+
+def classify_table_role(t: "TableInfo") -> tuple[str, str]:
+    """entity (a real business object), history (versions of one), junction (pairs two objects) or lookup (codes).
+
+    Only entity tables are merged across systems; treating a history or junction table as an entity is the
+    most common way naive inference goes wrong on real ERPs.
+    """
+    tp, cols = t.profile, t.profile.columns
+    name_toks = set(tokens(tp.table))
+    hist_cols = [c.name for c in cols if set(tokens(c.name)) & HISTORY_TOKENS]
+    if name_toks & {"history", "hist", "audit", "log", "snapshot", "versions", "changes"} or len(hist_cols) >= 2:
+        return "history", (f"table name or columns ({', '.join(hist_cols[:3]) or tp.table}) mark it as a history of "
+                           "another object, not an object itself")
+    fk_cols = [c for c in cols if _id_like(c) and c.name != t.pk]
+    other = [c for c in cols if not _id_like(c)]
+    if len(fk_cols) >= 2 and len(other) <= 2 and len(cols) <= 5:
+        return "junction", (f"mostly references ({', '.join(c.name for c in fk_cols[:3])}) with few other columns: "
+                            "it pairs other objects")
+    if 0 < tp.row_count <= 50 and len(cols) <= 4 and any(set(tokens(c.name)) & {"code", "type", "status", "category"}
+                                                         for c in cols) and len(name_toks & {"types", "codes", "statuses",
+                                                         "categories", "lookup", "type", "code", "status"}) > 0:
+        return "lookup", "small code table (few rows and columns, code/type naming)"
+    return "entity", ""
+
+
+def dense_small_ints(keys: set[str]) -> bool:
+    """Keys 1..N (or close): containment against them proves almost nothing, since any small int column fits."""
+    try:
+        nums = [int(k) for k in keys]
+    except (TypeError, ValueError):
+        return False
+    if not nums:
+        return False
+    return min(nums) <= 5 and max(nums) <= 3 * len(nums) + 10
 
 
 # ------------------------------------------------------------------------ merging
@@ -257,6 +301,10 @@ def infer_links(types: list[ObjectType], infos: dict[tuple[str, str], TableInfo]
                     norm_c = len(norm_vals & tnorm) / max(1, len(norm_vals))
                     containment = max(raw_c, 0.95 * norm_c)
                     name_sim, why = _column_name_similarity(c.name, target, vocabs[target.name])
+                    weak = dense_small_ints(traw) and name_sim < 0.8
+                    if weak:  # small integer keys: containment alone is near-meaningless
+                        containment *= 0.5
+                        why += "; target keys are small integers 1..N, so value overlap counts for half"
                     if target.name == ot.name and name_sim < 0.9:
                         continue
                     if containment < 0.5 or (name_sim < 0.5 and raw_c < 0.98):
@@ -307,6 +355,7 @@ def infer_ontology(profile: DiscoveryProfile, connectors: dict[str, Connector], 
             info.pk, info.pk_confidence, info.pk_rationale = detect_primary_key(tp)
             info.raw_keys = {str(v) for v in info.values(info.pk)}
             info.norm_keys = {normalize_key(v) for v in info.values(info.pk)} - {None}
+            info.role, info.role_rationale = classify_table_role(info)
             infos[info.ref] = info
 
     # cross-system merge candidates
@@ -317,6 +366,8 @@ def infer_ontology(profile: DiscoveryProfile, connectors: dict[str, Connector], 
         for b in refs[i + 1:]:
             if a[0] == b[0]:
                 continue  # tables in the same system are distinct entities by construction
+            if infos[a].role != "entity" or infos[b].role != "entity":
+                continue  # history, junction and lookup tables are never merged
             m = merge_score(infos[a], infos[b])
             if m["confidence"] >= MERGE_THRESHOLD:
                 uf.union(a, b)
@@ -349,9 +400,13 @@ def infer_ontology(profile: DiscoveryProfile, connectors: dict[str, Connector], 
         else:
             conf = 0.6 * pk_conf + 0.4 * naming.confidence
             why = f"Named '{name}': {naming.rationale}. Key {primary.pk}: {primary.pk_rationale}"
+            if primary.role != "entity":
+                conf *= 0.7
+                why = f"{primary.role.upper()} table: {primary.role_rationale}. " + why
         bindings = [TableBinding(system=m.profile.source, table=m.profile.table, primary_key=m.pk,
                                  key_format=key_format(m.values(m.pk)), role="primary" if m is primary else "merged",
-                                 row_count=m.profile.row_count, writable=m.writable) for m in members]
+                                 row_count=m.profile.row_count, writable=m.writable, table_role=m.role)
+                    for m in members]
         key_prop = next(p.name for p in props if p.is_key and p.sources[0].table == primary.profile.table)
         types.append(ObjectType(
             id=f"type:{name}", name=name, plural=plural(name), display_name=title_case(name),

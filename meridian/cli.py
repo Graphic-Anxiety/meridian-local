@@ -76,6 +76,10 @@ def cmd_discover(m: Meridian, a: argparse.Namespace) -> None:
 def cmd_infer(m: Meridian, a: argparse.Namespace) -> None:
     m.infer()
     print_summary(m)
+    l = m.last_learning
+    if any(l.values()):
+        print(f"Learned from your reviews: kept {l['kept_approved']} approved and {l['kept_rejected']} rejected "
+              f"decision(s), recalibrated {l['recalibrated']} new finding(s)")
     print(f"Ontology written to {m.ws.ontology_file} (generator: {m.ontology.generator})")
 
 

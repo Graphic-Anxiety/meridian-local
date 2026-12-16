@@ -30,12 +30,19 @@ meridian serve       # web UI at http://127.0.0.1:8000
 - **Agent:** answers questions like "which customers are at risk of churning?" with citations, and proposes
   actions without executing them.
 - **Governance:** roles, approval before any write-back, preconditions re-checked at approval, hash-chained audit log.
+- **Learns from your reviews:** each approve or reject is remembered. Your decisions survive re-scans, and rejected
+  findings are not proposed again. After a handful of reviews, confidence for new findings is recalibrated to
+  match your judgment. This runs locally; see `meridian/learning.py`.
+- **Table roles:** history, junction and lookup tables are recognized and never merged as if they were business
+  objects. Links to small 1..N integer keys need a name match too, because value overlap alone proves little there.
+- **Self-healing models:** with several keys set, a model that fails (rate limit, outage, bad key) hands over to
+  the next one instead of dropping the session to offline mode.
 
 ## Known limits (from the design review in the Meridian plan)
 
-Real ERPs bring composite keys, history tables, soft deletes and small integer IDs that make naive link inference
-over-confident. The roadmap adds table-role classification, value-distribution checks, probabilistic entity
-resolution, and vendor fingerprints for common ERP and project-management products. Write-back is single-record
+Real ERPs bring composite keys and soft deletes that can still make link inference over-confident. History,
+junction and lookup tables and small integer IDs are now handled. Next on the roadmap: composite keys, soft-delete
+detection, probabilistic entity resolution, and vendor fingerprints for common ERP and project-management products. Write-back is single-record
 and single-system by design.
 
 ## Editions
