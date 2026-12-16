@@ -24,7 +24,8 @@ from typing import Any, Iterator
 
 from .connectors import Connector
 from .ontology.models import LinkType, ObjectType, Ontology, PropertyDef, Status, TableBinding
-from .utils import is_blank, is_soft_deleted, normalize_key, normalize_org_name, parse_date, parse_datetime, parse_number, similarity
+from .utils import (composite_key, is_blank, is_soft_deleted, normalize_composite_key, normalize_key, normalize_org_name,
+                    parse_date, parse_datetime, parse_number, similarity, split_composite_key)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS objects (id TEXT PRIMARY KEY, type TEXT NOT NULL, key TEXT NOT NULL, title TEXT,
@@ -226,12 +227,23 @@ class Materializer:
     def _props_for(self, ot: ObjectType) -> list[PropertyDef]:
         return [p for p in ot.properties if p.status != Status.rejected]
 
-    def _raw_key(self, row: dict[str, Any], b: TableBinding) -> str:
+    @staticmethod
+    def _raw_key(row: dict[str, Any], b: TableBinding) -> str:
+        """Stable key of a source row. Composite keys join their columns with an escaped '|' (see composite_key)."""
+        if b.is_composite:
+            return composite_key(row.get(k) for k in b.key_columns)
         return str(row.get(b.primary_key))
 
-    def _resolve_entity(self, c: sqlite3.Connection, ot: ObjectType, b: TableBinding, row: dict[str, Any]) -> tuple[str, str, float]:
+    @staticmethod
+    def _norm_key(row: dict[str, Any], b: TableBinding) -> str:
+        if b.is_composite:
+            return normalize_composite_key(row.get(k) for k in b.key_columns)
         raw = row.get(b.primary_key)
-        norm = normalize_key(raw) or str(raw)
+        return normalize_key(raw) or str(raw)
+
+    def _resolve_entity(self, c: sqlite3.Connection, ot: ObjectType, b: TableBinding, row: dict[str, Any]) -> tuple[str, str, float]:
+        raw = self._raw_key(row, b) if b.is_composite else row.get(b.primary_key)
+        norm = self._norm_key(row, b)
         merged = len(ot.bindings) > 1
         hit = c.execute("SELECT object_id FROM source_keys WHERE system=? AND tbl=? AND raw_key=?",
                         (b.system, b.table, str(raw))).fetchone()
@@ -278,11 +290,15 @@ class Materializer:
                 c.execute("INSERT OR REPLACE INTO lineage VALUES (?,?,?,?,?,?,?)",
                           (obj_id, p.name, b.system, b.table, s.column, raw, 1 if wins else 0))
         key = obj_id.split(":", 1)[1]
-        title = props.get(ot.title_property) or key
+        title_prop = ot.prop(ot.title_property)
+        if b.is_composite and (title_prop is None or title_prop.is_key):
+            title = key  # one column of a composite key is not a name; show the whole key
+        else:
+            title = props.get(ot.title_property) or key
         c.execute("INSERT OR REPLACE INTO objects VALUES (?,?,?,?,?,?)",
                   (obj_id, ot.name, key, str(title), json.dumps(props, default=str), _now()))
         c.execute("INSERT OR REPLACE INTO source_keys VALUES (?,?,?,?,?)", (obj_id, b.system, b.table, b.primary_key, raw))
-        norm = normalize_key(row.get(b.primary_key)) or raw
+        norm = self._norm_key(row, b) if b.is_composite else (normalize_key(row.get(b.primary_key)) or raw)
         c.execute("INSERT OR IGNORE INTO aliases VALUES (?,?,?,?,?)",
                   (ot.name, norm, obj_id, method if method != "existing" else "key", score))
         return obj_id, method
@@ -299,12 +315,34 @@ class Materializer:
         r = c.execute("SELECT object_id FROM aliases WHERE type=? AND norm_key=?", (link.target_type, norm)).fetchone()
         return r["object_id"] if r else None
 
+    def _resolve_composite_target(self, c: sqlite3.Connection, link: LinkType, parts: list[Any]) -> str | None:
+        target = self.ontology.type(link.target_type)
+        assert target is not None
+        raw = composite_key(parts)
+        for b in target.bindings:
+            if b.is_composite and b.key_columns == link.target_columns:
+                r = c.execute("SELECT object_id FROM source_keys WHERE system=? AND tbl=? AND raw_key=?",
+                              (b.system, b.table, raw)).fetchone()
+                if r:
+                    return r["object_id"]
+        r = c.execute("SELECT object_id FROM aliases WHERE type=? AND norm_key=?",
+                      (link.target_type, normalize_composite_key(parts))).fetchone()
+        return r["object_id"] if r else None
+
+    @staticmethod
+    def _link_blank(link: LinkType, row: dict[str, Any]) -> bool:
+        if link.is_composite:  # a partial composite reference points nowhere
+            return any(is_blank(row.get(col)) for col in link.via_columns)
+        return is_blank(row.get(link.via.column or ""))
+
     def _link_row(self, c: sqlite3.Connection, link: LinkType, src_id: str, row: dict[str, Any]) -> bool:
         c.execute("DELETE FROM links WHERE src=? AND rel=?", (src_id, link.name))
-        value = row.get(link.via.column or "")
-        if is_blank(value):
+        if self._link_blank(link, row):
             return True
-        dst = self._resolve_target(c, link, value)
+        if link.is_composite:
+            dst = self._resolve_composite_target(c, link, [row.get(col) for col in link.via_columns])
+        else:
+            dst = self._resolve_target(c, link, row.get(link.via.column or ""))
         if dst:
             c.execute("INSERT OR IGNORE INTO links VALUES (?,?,?)", (src_id, link.name, dst))
             return True
@@ -339,7 +377,7 @@ class Materializer:
                         if b.role == "merged":
                             stats[method] += 1
                             if method == "name":
-                                stats["name_matches"].append(f"{b.system}.{b.table}:{row.get(b.primary_key)} -> {oid}")
+                                stats["name_matches"].append(f"{b.system}.{b.table}:{self._raw_key(row, b)} -> {oid}")
                 n = c.execute("SELECT COUNT(*) FROM objects WHERE type=?", (ot.name,)).fetchone()[0]
                 report["types"][ot.name] = n
                 if len(ot.bindings) > 1:
@@ -357,11 +395,11 @@ class Materializer:
                 ok = dangling = 0
                 for row in rows(b.system, b.table):
                     sk = c.execute("SELECT object_id FROM source_keys WHERE system=? AND tbl=? AND raw_key=?",
-                                   (b.system, b.table, str(row.get(b.primary_key)))).fetchone()
+                                   (b.system, b.table, self._raw_key(row, b))).fetchone()
                     if not sk:
                         continue
                     if self._link_row(c, link, sk["object_id"], row):
-                        ok += 1 if not is_blank(row.get(link.via.column or "")) else 0
+                        ok += 1 if not self._link_blank(link, row) else 0
                     else:
                         dangling += 1
                 report["links"][f"{link.source_type}.{link.name}->{link.target_type}"] = {"edges": ok, "dangling": dangling}
@@ -379,7 +417,12 @@ class Materializer:
             return None
         b = ot.binding(system, table)
         assert b is not None
-        row = self.connectors[system].find_row(table, b.primary_key, raw_key)
+        if b.is_composite:
+            want = split_composite_key(str(raw_key))
+            row = next((r for r in self.connectors[system].read_rows(table)
+                        if split_composite_key(self._raw_key(r, b)) == want), None)
+        else:
+            row = self.connectors[system].find_row(table, b.primary_key, raw_key)
         if row is None:
             return None
         with self.store.conn() as c:

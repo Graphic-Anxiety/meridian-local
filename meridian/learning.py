@@ -28,7 +28,8 @@ MIN_TO_LEARN = 4       # and at least this many, with both verdicts present, bef
 
 def signature(el: Any) -> str | None:
     if isinstance(el, LinkType):
-        return f"link:{el.via.system}.{el.via.table}.{el.via.column}->{el.target_type}"
+        cols = "+".join(el.via_columns) if el.is_composite else el.via.column   # single-column form unchanged
+        return f"link:{el.via.system}.{el.via.table}.{cols}->{el.target_type}"
     if isinstance(el, ObjectType):
         return "type:" + "+".join(sorted(f"{b.system}.{b.table}" for b in el.bindings))
     return None

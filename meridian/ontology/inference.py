@@ -16,18 +16,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import combinations, product
 from typing import Any
 
 from ..connectors import Connector
 from ..discovery import ColumnProfile, DiscoveryProfile, TableProfile
 from ..llm import CONCEPTS, LLMBackend, TypeNamingRequest, concept_for, get_llm
-from ..utils import (ID_TOKENS, detect_soft_delete, is_blank, key_format, normalize_key, normalize_org_name, plural, similarity,
-                     singular, title_case, tokens)
+from ..utils import (ID_TOKENS, composite_key, detect_soft_delete, is_blank, key_format, normalize_composite_key, normalize_key,
+                     normalize_org_name, plural, similarity, singular, title_case, tokens)
 from .actions import generate_actions
 from .models import LinkType, ObjectType, Ontology, PropertyDef, SourceRef, TableBinding
 
 MERGE_THRESHOLD = 0.6
 LINK_THRESHOLD = 0.55
+COMPOSITE_MAX_COLUMNS = 3
+COMPOSITE_MAX_CANDIDATES = 10     # columns considered for a composite key (best id-like first)
+SEQUENCE_TOKENS = {"line", "seq", "sequence", "pos", "position", "item", "lineno", "ln", "row", "idx", "index", "sub"}
+SCOPE_TOKENS = {"company", "comp", "co", "entity", "org", "organization", "site", "division", "branch", "plant", "tenant",
+                "ledger", "book", "region", "store", "warehouse", "fiscal", "year", "period"}
 HISTORY_TOKENS = {"valid", "effective", "history", "hist", "snapshot", "version", "changed", "audit", "as_of", "asof",
                   "superseded", "revision"}
 
@@ -44,6 +50,30 @@ class TableInfo:
     raw_keys: set[str] = field(default_factory=set)
     role: str = "entity"
     role_rationale: str = ""
+    key_columns: list[str] = field(default_factory=list)  # set only for composite keys
+
+    @property
+    def composite(self) -> bool:
+        return len(self.key_columns) > 1
+
+    @property
+    def key_cols(self) -> list[str]:
+        return list(self.key_columns) if self.composite else [self.pk]
+
+    def key_of(self, row: dict[str, Any]) -> Any:
+        """Raw key of a row: the column value, or the joined values of a composite key."""
+        return composite_key(row.get(c) for c in self.key_columns) if self.composite else row.get(self.pk)
+
+    def norm_key_of(self, row: dict[str, Any]) -> str | None:
+        if self.composite:
+            return normalize_composite_key(row.get(c) for c in self.key_columns)
+        return normalize_key(row.get(self.pk))
+
+    def key_values(self) -> list[Any]:
+        """Non-blank raw keys of all rows."""
+        if not self.composite:
+            return self.values(self.pk)
+        return [self.key_of(r) for r in self.rows if not any(is_blank(r.get(c)) for c in self.key_columns)]
 
     @property
     def ref(self) -> tuple[str, str]:
@@ -93,6 +123,90 @@ def detect_primary_key(tp: TableProfile) -> tuple[str, float, str]:
     return best[1], round(best[0], 2), best[2]
 
 
+def _key_column_score(c: ColumnProfile, position: int) -> tuple[float, list[str]]:
+    """How much a column looks like part of a key: id-like naming/values, sequence or scope naming, position."""
+    toks = set(tokens(c.name))
+    score, why = 0.0, []
+    if c.semantic_type == "id" or toks & ID_TOKENS or "sku" in toks:
+        score += 0.5
+        why.append(f"{c.name} is id-like")
+    if toks & SEQUENCE_TOKENS:
+        score += 0.3
+        why.append(f"{c.name} reads as a line/sequence number")
+    elif toks & SCOPE_TOKENS:
+        score += 0.3
+        why.append(f"{c.name} reads as a scope (company/site/...) that key numbers repeat across")
+    if c.semantic_type in ("free_text", "money", "quantity", "email", "phone", "datetime"):
+        score -= 0.4
+    elif c.semantic_type in ("date", "name"):
+        score -= 0.15
+    score += max(0.0, 0.1 - 0.02 * position)  # keys tend to come first
+    return score, why
+
+
+def detect_composite_key(tp: TableProfile, rows: list[dict[str, Any]]) -> tuple[list[str], float, str] | None:
+    """Smallest column combination (2, else 3 columns) that is unique and complete across all rows.
+
+    Only used when no single column is a key. Among unique combinations of the same size, prefer id-like,
+    sequence (line_no) and scope (company) columns near the front of the table. Returns None if nothing fits;
+    combinations with no id-like column at all are rejected, since two descriptive columns being unique
+    together is usually an accident of the sample.
+    """
+    if len(rows) < 2:
+        return None
+    cands = []
+    for i, c in enumerate(tp.columns):
+        if c.null_rate > 0 or c.data_type in ("list", "float", "empty") or c.cardinality < 2:
+            continue
+        sc, why = _key_column_score(c, i)
+        cands.append((sc, i, c, why))
+    cands.sort(key=lambda x: (-x[0], x[1]))
+    cands = cands[:COMPOSITE_MAX_CANDIDATES]
+    single = singular(tp.table)
+    table_toks = set(tokens(tp.table)) | {singular(t) for t in tokens(tp.table)}
+    for size in range(2, COMPOSITE_MAX_COLUMNS + 1):
+        found: list[tuple[float, list[str], str]] = []
+        for combo in combinations(cands, size):
+            if not any(sc >= 0.5 for sc, _, _, _ in combo):  # needs at least one id-like column
+                continue
+            cols = [c.name for _, _, c, _ in sorted(combo, key=lambda x: x[1])]  # table order
+            seen = set()
+            for r in rows:
+                k = tuple(str(r.get(n)) for n in cols)
+                if k in seen:
+                    break
+                seen.add(k)
+            else:
+                avg = sum(sc for sc, _, _, _ in combo) / size
+                why = [w for _, _, _, ws in sorted(combo, key=lambda x: x[1]) for w in ws]
+                score = 0.55 + 0.35 * max(0.0, min(avg, 1.0))
+                for n in cols:
+                    toks = set(tokens(n))
+                    rest = toks - ID_TOKENS
+                    if not (toks & ID_TOKENS and rest & table_toks):
+                        continue
+                    if rest == {single}:
+                        score += 0.05
+                        why.append(f"{n} names this table's own number")
+                    else:
+                        score += 0.05
+                        why.append(f"{n} names the parent this table details")
+                    break
+                score -= 0.08 * (size - 2)
+                if len(rows) < 20:
+                    score = min(score, 0.6)
+                    why.append(f"only {len(rows)} rows, so uniqueness is weak evidence")
+                found.append((score, cols, ", ".join(why)))
+        if found:
+            found.sort(key=lambda x: -x[0])
+            score, cols, why = found[0]
+            alt = f"; {len(found) - 1} other unique combination(s) scored lower" if len(found) > 1 else ""
+            rationale = (f"no single column is unique and complete; ({', '.join(cols)}) together are unique across "
+                         f"all {len(rows)} rows with no nulls" + (f": {why}" if why else "") + alt)
+            return cols, round(min(score, 0.9), 2), rationale
+    return None
+
+
 # -------------------------------------------------------------------- table roles
 def _id_like(c: ColumnProfile) -> bool:
     return c.semantic_type == "id" or bool(set(tokens(c.name)) & ID_TOKENS)
@@ -110,7 +224,12 @@ def classify_table_role(t: "TableInfo") -> tuple[str, str]:
     if name_toks & {"history", "hist", "audit", "log", "snapshot", "versions", "changes"} or len(hist_cols) >= 2:
         return "history", (f"table name or columns ({', '.join(hist_cols[:3]) or tp.table}) mark it as a history of "
                            "another object, not an object itself")
-    fk_cols = [c for c in cols if _id_like(c) and c.name != t.pk]
+    key = set(t.key_cols)
+    if t.composite and any(set(tokens(n)) & SEQUENCE_TOKENS for n in key):
+        return "entity", ""  # parent + line number (order_id, line_no): a line item, not a pairing of two objects
+    # line/sequence numbers (line_no) qualify a reference rather than point at another object
+    fk_cols = [c for c in cols if _id_like(c) and c.name not in (key if not t.composite else set())
+               and not set(tokens(c.name)) & SEQUENCE_TOKENS]
     other = [c for c in cols if not _id_like(c)]
     if len(fk_cols) >= 2 and len(other) <= 2 and len(cols) <= 5:
         return "junction", (f"mostly references ({', '.join(c.name for c in fk_cols[:3])}) with few other columns: "
@@ -184,8 +303,8 @@ def merge_score(a: TableInfo, b: TableInfo) -> dict[str, Any]:
 
 # --------------------------------------------------------------------- properties
 def _agreement(primary: TableInfo, other: TableInfo, pcol: str, ocol: str, sem: str) -> float:
-    pm = {normalize_key(r.get(primary.pk)): r.get(pcol) for r in primary.rows}
-    om = {normalize_key(r.get(other.pk)): r.get(ocol) for r in other.rows}
+    pm = {primary.norm_key_of(r): r.get(pcol) for r in primary.rows}
+    om = {other.norm_key_of(r): r.get(ocol) for r in other.rows}
     common = [k for k in pm if k in om and not is_blank(pm[k]) and not is_blank(om[k])]
     if len(common) < 3:
         return 0.0
@@ -194,7 +313,7 @@ def _agreement(primary: TableInfo, other: TableInfo, pcol: str, ocol: str, sem: 
 
 
 def _prop_from_column(type_name: str, t: TableInfo, c: ColumnProfile, name: str) -> PropertyDef:
-    is_key = c.name == t.pk
+    is_key = c.name in t.key_cols
     rationale = (f"{c.semantic_type} (confidence {c.semantic_confidence:.2f}) from {t.label}.{c.name}: "
                  f"type {c.data_type}, {c.null_rate:.0%} null, {c.uniqueness:.0%} unique, {c.cardinality} distinct")
     if c.dominant_pattern and c.semantic_type == "id":
@@ -218,10 +337,10 @@ def build_properties(type_name: str, group: list[TableInfo]) -> tuple[list[Prope
         by_name[p.name] = p
     for t in others:
         for c in t.profile.columns:
-            if c.name != t.pk:
+            if c.name not in t.key_cols:
                 best, best_score = None, 0.0
                 for pc in primary.profile.columns:
-                    if pc.name == primary.pk:
+                    if pc.name in primary.key_cols:
                         continue
                     compatible = pc.semantic_type == c.semantic_type or {pc.semantic_type, c.semantic_type} <= {"name", "text"}
                     if not compatible:
@@ -253,7 +372,8 @@ def _type_vocabulary(ot: ObjectType, infos: dict[tuple[str, str], TableInfo]) ->
     vocab = {ot.name.lower()} | CONCEPTS.get(ot.name, set())
     for b in ot.bindings:
         vocab.add(singular(b.table))
-        vocab |= set(tokens(b.primary_key)) - ID_TOKENS
+        for k in b.columns_of_key:
+            vocab |= set(tokens(k)) - ID_TOKENS
     return vocab
 
 
@@ -344,6 +464,123 @@ def infer_links(types: list[ObjectType], infos: dict[tuple[str, str], TableInfo]
     return links
 
 
+def _key_column_similarity(col: str, key_col: str) -> float:
+    if col.lower() == key_col.lower():
+        return 1.0
+    a = "_".join(singular(t) for t in tokens(col) if t not in ID_TOKENS)
+    b = "_".join(singular(t) for t in tokens(key_col) if t not in ID_TOKENS)
+    return max(similarity(col, key_col), similarity(a, b) if a and b else 0.0)
+
+
+def _containment(vals: list[Any], keys: list[Any]) -> tuple[float, float, float]:
+    raw = {str(v) for v in vals}
+    traw = {str(v) for v in keys}
+    norm = {normalize_key(v) for v in vals} - {None}
+    tnorm = {normalize_key(v) for v in keys} - {None}
+    raw_c = len(raw & traw) / max(1, len(raw))
+    norm_c = len(norm & tnorm) / max(1, len(norm))
+    return max(raw_c, 0.95 * norm_c), raw_c, norm_c
+
+
+def infer_composite_links(types: list[ObjectType], infos: dict[tuple[str, str], TableInfo],
+                          links: list[LinkType]) -> list[LinkType]:
+    """Links whose foreign key is a pair (or triple) of columns matching a target's composite key.
+
+    Each target key column is paired with a source column by name similarity and value containment, then the
+    whole tuple is checked: e.g. shipments (order_id, line_no) -> order_lines (order_id, line_no) holds only
+    if the *pairs* exist, not just each value on its own. Scored like single-column links:
+    0.55 x tuple containment + 0.45 x mean column-name similarity.
+    """
+    out: list[LinkType] = []
+    for target in types:
+        for tb in target.bindings:
+            tinfo = infos[(tb.system, tb.table)]
+            if not tinfo.composite:
+                continue
+            tcols = tinfo.key_cols
+            traw = {composite_key(r.get(k) for k in tcols) for r in tinfo.rows
+                    if not any(is_blank(r.get(k)) for k in tcols)}
+            tnorm = {normalize_composite_key(r.get(k) for k in tcols) for r in tinfo.rows
+                     if not any(is_blank(r.get(k)) for k in tcols)}
+            for ot in types:
+                if ot.name == target.name:
+                    continue
+                for b in ot.bindings:
+                    info = infos[(b.system, b.table)]
+                    per: list[list[tuple[float, float, str]]] = []
+                    for k in tcols:
+                        kvals = tinfo.values(k)
+                        opts = []
+                        for c in info.profile.columns:
+                            if c.data_type in ("list", "float", "empty"):
+                                continue
+                            vals = info.values(c.name)
+                            if not vals:
+                                continue
+                            ns = _key_column_similarity(c.name, k)
+                            cont, raw_c, _ = _containment(vals, kvals)
+                            if cont < 0.5 or (ns < 0.6 and raw_c < 0.98):
+                                continue
+                            opts.append((ns, cont, c.name))
+                        opts.sort(key=lambda o: -(o[0] + o[1]))
+                        per.append(opts[:3])
+                    if not all(per):
+                        continue
+                    best = None
+                    for combo in product(*per):
+                        cols = [o[2] for o in combo]
+                        if len(set(cols)) < len(cols):
+                            continue
+                        full = [r for r in info.rows if not any(is_blank(r.get(c)) for c in cols)]
+                        if not full:
+                            continue
+                        sraw = {composite_key(r.get(c) for c in cols) for r in full}
+                        snorm = {normalize_composite_key(r.get(c) for c in cols) for r in full}
+                        raw_c = len(sraw & traw) / len(sraw)
+                        norm_c = len(snorm & tnorm) / len(snorm)
+                        containment = max(raw_c, 0.95 * norm_c)
+                        name_sim = sum(o[0] for o in combo) / len(combo)
+                        if containment < 0.5 or (name_sim < 0.5 and raw_c < 0.98):
+                            continue
+                        score = 0.55 * containment + 0.45 * name_sim
+                        if best is None or score > best[0]:
+                            best = (score, cols, combo, containment, raw_c, norm_c, name_sim, sraw, snorm, full)
+                    if best is None or best[0] < LINK_THRESHOLD:
+                        continue
+                    score, cols, combo, containment, raw_c, norm_c, name_sim, sraw, snorm, full = best
+                    # what each column alone would claim: shows why the pair is needed
+                    singles = ", ".join(f"{c} alone matches {o[1]:.0%} of {k} values" for c, o, k in zip(cols, combo, tcols))
+                    pairs = ", ".join(f"{c}~{k} ({o[0]:.2f})" for c, o, k in zip(cols, combo, tcols))
+                    dangling = len(snorm - tnorm)
+                    sample = min(sraw)
+                    how = (f"{raw_c:.0%} of distinct ({', '.join(cols)}) tuples match {target.name} keys "
+                           f"({', '.join(tcols)}) exactly" if raw_c >= 0.5 else
+                           f"{norm_c:.0%} of distinct ({', '.join(cols)}) tuples match {target.name} keys "
+                           f"({', '.join(tcols)}) after normalizing each part")
+                    fwd = "_".join(tokens(target.name)) or target.name.lower()
+                    if any(l.source_type == ot.name and l.name == fwd for l in [*links, *out]):
+                        fwd = "_".join(t for c in cols for t in tokens(c) if t not in ID_TOKENS) or "_".join(cols)
+                    unique = len(sraw) == len(full)
+                    nullable = any(info.profile.column(c).null_rate > 0 for c in cols)
+                    out.append(LinkType(
+                        id=f"link:{ot.name}.{fwd}", name=fwd, reverse_name=plural(ot.name.lower()),
+                        source_type=ot.name, target_type=target.name,
+                        via=SourceRef(system=b.system, table=b.table, column=cols[0]),
+                        via_columns=cols, target_columns=list(tcols),
+                        cardinality="one_to_one" if unique else "many_to_one",
+                        containment=round(containment, 3), name_similarity=round(name_sim, 3),
+                        value_format={"kind": "composite", "parts": [key_format(info.values(c)) for c in cols]},
+                        nullable=nullable, confidence=round(min(score, 0.99), 2),
+                        rationale=(f"COMPOSITE foreign key: {how} (e.g. {sample!r}); columns pair up by name {pairs}; "
+                                   f"{singles}, but only the combination identifies one {target.name}"
+                                   + (f"; {dangling} dangling tuple(s)" if dangling else "")),
+                    ))
+                    for p in ot.properties:
+                        if any(s.system == b.system and s.table == b.table and s.column in cols for s in p.sources):
+                            p.is_foreign_key = True
+    return out
+
+
 # --------------------------------------------------------------------------- main
 def infer_ontology(profile: DiscoveryProfile, connectors: dict[str, Connector], llm: LLMBackend | None = None,
                    company: str = "") -> Ontology:
@@ -353,8 +590,14 @@ def infer_ontology(profile: DiscoveryProfile, connectors: dict[str, Connector], 
         for tp in sp.tables:
             info = TableInfo(profile=tp, rows=connectors[sp.name].read_rows(tp.table), writable=sp.writable)
             info.pk, info.pk_confidence, info.pk_rationale = detect_primary_key(tp)
-            info.raw_keys = {str(v) for v in info.values(info.pk)}
-            info.norm_keys = {normalize_key(v) for v in info.values(info.pk)} - {None}
+            if info.pk_confidence == 0.0:  # no single column is a key: look for a column combination
+                comp = detect_composite_key(tp, info.rows)
+                if comp:
+                    info.key_columns, info.pk_confidence, info.pk_rationale = comp
+                    info.pk = "+".join(info.key_columns)
+            info.raw_keys = {str(v) for v in info.key_values()}
+            info.norm_keys = ({info.norm_key_of(r) for r in info.rows if not any(is_blank(r.get(c)) for c in info.key_cols)}
+                              if info.composite else {normalize_key(v) for v in info.values(info.pk)}) - {None}
             info.role, info.role_rationale = classify_table_role(info)
             infos[info.ref] = info
 
@@ -404,7 +647,11 @@ def infer_ontology(profile: DiscoveryProfile, connectors: dict[str, Connector], 
                 conf *= 0.7
                 why = f"{primary.role.upper()} table: {primary.role_rationale}. " + why
         bindings = [TableBinding(system=m.profile.source, table=m.profile.table, primary_key=m.pk,
-                                 key_format=key_format(m.values(m.pk)), role="primary" if m is primary else "merged",
+                                 key_columns=list(m.key_columns), key_confidence=m.pk_confidence,
+                                 key_rationale=m.pk_rationale,
+                                 key_format=({"kind": "composite", "parts": [key_format(m.values(k)) for k in m.key_cols]}
+                                             if m.composite else key_format(m.values(m.pk))),
+                                 role="primary" if m is primary else "merged",
                                  row_count=m.profile.row_count, writable=m.writable, table_role=m.role,
                                  soft_delete=detect_soft_delete([c.name for c in m.profile.columns], m.rows))
                     for m in members]
@@ -416,6 +663,7 @@ def infer_ontology(profile: DiscoveryProfile, connectors: dict[str, Connector], 
         ))
 
     links = infer_links(types, infos)
+    links += infer_composite_links(types, infos, links)
     onto = Ontology(company=company, generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     generator=llm.name, object_types=types, link_types=links)
     onto.action_types = generate_actions(onto, {k: v.profile for k, v in infos.items()},

@@ -37,16 +37,32 @@ class SourceRef(BaseModel):
 
 
 class TableBinding(BaseModel):
-    """One physical table backing an object type."""
+    """One physical table backing an object type.
+
+    ``primary_key`` names the key column. When no single column is a key, ``key_columns`` lists the columns
+    whose combination is (e.g. ``["order_id", "line_no"]``) and ``primary_key`` holds them joined with '+'
+    as a display label only; use ``columns_of_key`` / ``is_composite`` rather than reading it as a column.
+    """
     system: str
     table: str
     primary_key: str
+    key_columns: list[str] = Field(default_factory=list)  # set only for composite keys (2+ columns)
+    key_confidence: float = 0.0
+    key_rationale: str = ""
     key_format: dict[str, Any] = Field(default_factory=dict)
     role: Literal["primary", "merged"] = "primary"
     row_count: int = 0
     writable: bool = False
     table_role: Literal["entity", "history", "junction", "lookup"] = "entity"
     soft_delete: dict[str, Any] = Field(default_factory=dict)  # {"column", "kind": flag|timestamp|status, "values"}
+
+    @property
+    def is_composite(self) -> bool:
+        return len(self.key_columns) > 1
+
+    @property
+    def columns_of_key(self) -> list[str]:
+        return list(self.key_columns) if self.is_composite else [self.primary_key]
 
 
 class PropertyDef(Element):
@@ -88,12 +104,25 @@ class LinkType(Element):
     reverse_name: str  # e.g. "tickets"
     source_type: str
     target_type: str
-    via: SourceRef  # FK column
+    via: SourceRef  # FK column (for a composite link: its first column)
+    via_columns: list[str] = Field(default_factory=list)  # composite links only: FK columns, in target key order
+    target_columns: list[str] = Field(default_factory=list)  # composite links only: the target's key columns
     cardinality: Literal["many_to_one", "one_to_one"] = "many_to_one"
     containment: float
     name_similarity: float
     value_format: dict[str, Any] = Field(default_factory=dict)
     nullable: bool = False
+
+    @property
+    def is_composite(self) -> bool:
+        return len(self.via_columns) > 1
+
+    @property
+    def via_label(self) -> str:
+        """'erp.shipments.order_id+line_no' for composite links, else str(via)."""
+        if self.is_composite:
+            return f"{self.via.system}.{self.via.table}.{'+'.join(self.via_columns)}"
+        return str(self.via)
 
 
 class ActionParam(BaseModel):
@@ -223,11 +252,12 @@ class Ontology(BaseModel):
         rows: list[dict[str, Any]] = []
         for t in self.object_types:
             src = " + ".join(f"{b.system}.{b.table}" for b in t.bindings)
-            rows.append({"kind": "object", "element": t.name, "detail": f"{src} (key {t.key_property}, {len(t.properties)} props)",
+            rows.append({"kind": "object", "element": t.name, "detail": f"{src} (key {t.primary_binding.primary_key if t.primary_binding.is_composite else t.key_property}, "
+                                                                f"{len(t.properties)} props)",
                          "confidence": t.confidence, "status": t.status.value})
         for l in self.link_types:
             rows.append({"kind": "link", "element": f"{l.source_type}.{l.name} -> {l.target_type}",
-                         "detail": f"via {l.via} (containment {l.containment:.2f})",
+                         "detail": f"via {l.via_label} (containment {l.containment:.2f})",
                          "confidence": l.confidence, "status": l.status.value})
         for a in self.action_types:
             rows.append({"kind": "action", "element": a.name,

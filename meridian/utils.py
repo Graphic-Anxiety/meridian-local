@@ -81,6 +81,52 @@ def normalize_key(value: Any) -> str | None:
     return re.sub(r"[^a-z0-9]", "", s.lower()) or None
 
 
+KEY_SEP = "|"
+
+
+def composite_key(parts: Iterable[Any]) -> str:
+    """Join the values of a multi-column key into one stable string, e.g. ('SO-1', 2) -> 'SO-1|2'.
+
+    '\\' and '|' inside a part are escaped first, so two different tuples can never produce the same string
+    (('a|b', 'c') -> 'a\\|b|c' but ('a', 'b|c') -> 'a|b\\|c'). Blank parts become ''. Ints and int-valued
+    floats are written the same way (1 and 1.0 -> '1') because CSV and SQLite disagree on them.
+    """
+    out = []
+    for v in parts:
+        if is_blank(v):
+            s = ""
+        elif isinstance(v, float) and v.is_integer():
+            s = str(int(v))
+        else:
+            s = str(v).strip() if isinstance(v, str) else str(v)
+        out.append(s.replace("\\", "\\\\").replace(KEY_SEP, "\\" + KEY_SEP))
+    return KEY_SEP.join(out)
+
+
+def split_composite_key(key: str) -> list[str]:
+    """Inverse of ``composite_key`` (parts come back as strings)."""
+    parts, cur, i = [], [], 0
+    while i < len(key):
+        ch = key[i]
+        if ch == "\\" and i + 1 < len(key):
+            cur.append(key[i + 1])
+            i += 2
+            continue
+        if ch == KEY_SEP:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    parts.append("".join(cur))
+    return parts
+
+
+def normalize_composite_key(parts: Iterable[Any]) -> str:
+    """Composite counterpart of ``normalize_key``: each part normalized, then joined."""
+    return composite_key([normalize_key(v) or "" for v in parts])
+
+
 def key_format(values: Iterable[Any]) -> dict[str, Any]:
     """Learn how keys are written in a column (prefix + zero-padding width) so
     Meridian can write values back in the source's own format."""

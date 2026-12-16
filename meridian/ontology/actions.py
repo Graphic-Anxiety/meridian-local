@@ -54,8 +54,8 @@ def generate_actions(onto: Ontology, profiles: dict[tuple[str, str], TableProfil
     actions: list[ActionType] = []
     for ot in onto.object_types:
         for b in ot.bindings:
-            if not b.writable:
-                continue
+            if not b.writable or b.is_composite:
+                continue  # write-back addresses one row by one key column; composite-keyed tables stay read-only
             tp = profiles[(b.system, b.table)]
             obj = _snake(ot.name)
             status_prop = _status_prop(ot)
@@ -66,7 +66,8 @@ def generate_actions(onto: Ontology, profiles: dict[tuple[str, str], TableProfil
             if status_prop and closed_vals:
                 base_pre.append(Precondition(kind="status_not_in", description=f"{ot.name} must not be {'/'.join(closed_vals)}",
                                              args={"param": obj, "property": status_prop, "values": closed_vals}))
-            links = [l for l in onto.link_types if l.source_type == ot.name and l.via.table == b.table and l.via.system == b.system]
+            links = [l for l in onto.link_types if l.source_type == ot.name and l.via.table == b.table
+                     and l.via.system == b.system and not l.is_composite]
 
             # ---- assign / set link ------------------------------------------------------
             for l in links:

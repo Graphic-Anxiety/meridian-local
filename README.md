@@ -38,14 +38,22 @@ meridian serve       # web UI at http://127.0.0.1:8000
 - **Soft deletes:** rows a system only *marks* deleted (`is_deleted`, `deleted_at`, a "Void" status) are left out
   of the object graph, and the build report says how many. "Inactive" or "Cancelled" count as real states, not
   deletions.
+- **Composite keys:** when no single column is a key, Meridian finds the smallest unique column combination
+  (`order_id + line_no`, `company + invoice_no`), with confidence and a reason, and builds collision-free object
+  keys from it. Links whose foreign key is a column pair (shipments to order lines) are inferred by matching
+  whole tuples, not each column on its own. Composite-keyed tables are read-only for now.
 - **Self-healing models:** with several keys set, a model that fails (rate limit, outage, bad key) hands over to
   the next one instead of dropping the session to offline mode.
 
 ## Known limits (from the design review in the Meridian plan)
 
-Real ERPs bring composite keys that can still make link inference over-confident. History,
-junction and lookup tables and small integer IDs are now handled. Soft deletes are detected. Next on the roadmap: composite keys, probabilistic entity resolution, and vendor fingerprints for common ERP and project-management products. Write-back is single-record
-and single-system by design.
+History, junction and lookup tables, small integer IDs, soft deletes and composite keys are now handled.
+Composite keys are searched up to 3 columns and only when no single column is unique, so a key that is unique in
+today's sample but not by design can be picked (shown with its confidence for review). A composite-keyed table
+shares no key overlap with a single-keyed one in another system, so such merges rest on names and labels alone.
+Composite-keyed tables get no write-back actions.
+Next on the roadmap: probabilistic entity resolution and vendor fingerprints for common ERP and project-management
+products. Write-back is single-record and single-system by design.
 
 ## Editions
 
