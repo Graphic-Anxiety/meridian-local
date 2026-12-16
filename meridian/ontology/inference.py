@@ -21,7 +21,7 @@ from typing import Any
 from ..connectors import Connector
 from ..discovery import ColumnProfile, DiscoveryProfile, TableProfile
 from ..llm import CONCEPTS, LLMBackend, TypeNamingRequest, concept_for, get_llm
-from ..utils import (ID_TOKENS, is_blank, key_format, normalize_key, normalize_org_name, plural, similarity,
+from ..utils import (ID_TOKENS, detect_soft_delete, is_blank, key_format, normalize_key, normalize_org_name, plural, similarity,
                      singular, title_case, tokens)
 from .actions import generate_actions
 from .models import LinkType, ObjectType, Ontology, PropertyDef, SourceRef, TableBinding
@@ -405,7 +405,8 @@ def infer_ontology(profile: DiscoveryProfile, connectors: dict[str, Connector], 
                 why = f"{primary.role.upper()} table: {primary.role_rationale}. " + why
         bindings = [TableBinding(system=m.profile.source, table=m.profile.table, primary_key=m.pk,
                                  key_format=key_format(m.values(m.pk)), role="primary" if m is primary else "merged",
-                                 row_count=m.profile.row_count, writable=m.writable, table_role=m.role)
+                                 row_count=m.profile.row_count, writable=m.writable, table_role=m.role,
+                                 soft_delete=detect_soft_delete([c.name for c in m.profile.columns], m.rows))
                     for m in members]
         key_prop = next(p.name for p in props if p.is_key and p.sources[0].table == primary.profile.table)
         types.append(ObjectType(

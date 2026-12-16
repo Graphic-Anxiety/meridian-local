@@ -177,3 +177,44 @@ def similarity(a: str, b: str) -> float:
 
 def fmt_money(v: float | None) -> str:
     return "n/a" if v is None else f"${v:,.0f}"
+
+
+# ------------------------------------------------------------------ soft deletes
+_DEL_FLAG = {"deleted", "is_deleted", "isdeleted", "del_flag", "removed", "is_removed", "archived", "is_archived",
+             "voided", "is_void", "is_voided", "purged"}
+_DEL_TS = {"deleted_at", "deleted_on", "deleted_date", "deletedat", "removed_at", "archived_at", "voided_at",
+           "date_deleted", "deletion_date"}
+_DEL_STATUS = {"deleted", "void", "voided", "removed", "purged", "archived"}
+_TRUTHY = {"1", "true", "t", "y", "yes", "x"}
+
+
+def detect_soft_delete(columns: list[str], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Find how a table marks rows as deleted without removing them. Empty dict if it doesn't.
+
+    Deliberately narrow: "inactive", "closed" or "cancelled" are real business states, not deletions.
+    """
+    low = {c.lower(): c for c in columns}
+    for name, col in low.items():
+        if name in _DEL_TS:
+            return {"column": col, "kind": "timestamp", "values": []}
+    for name, col in low.items():
+        if name in _DEL_FLAG:
+            vals = {str(r.get(col)).strip().lower() for r in rows if not is_blank(r.get(col))}
+            if vals and vals <= _TRUTHY | {"0", "false", "f", "n", "no", ""}:
+                return {"column": col, "kind": "flag", "values": sorted(vals & _TRUTHY)}
+    for name, col in low.items():
+        if "status" in name or name in ("state", "record_state"):
+            vals = {str(r.get(col)).strip().lower() for r in rows if not is_blank(r.get(col))}
+            hit = vals & _DEL_STATUS
+            if hit and len(vals) > len(hit):
+                return {"column": col, "kind": "status", "values": sorted(hit)}
+    return {}
+
+
+def is_soft_deleted(row: dict[str, Any], rule: dict[str, Any]) -> bool:
+    if not rule:
+        return False
+    v = row.get(rule["column"])
+    if rule["kind"] == "timestamp":
+        return not is_blank(v)
+    return not is_blank(v) and str(v).strip().lower() in set(rule["values"])

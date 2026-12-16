@@ -46,6 +46,7 @@ class TableBinding(BaseModel):
     row_count: int = 0
     writable: bool = False
     table_role: Literal["entity", "history", "junction", "lookup"] = "entity"
+    soft_delete: dict[str, Any] = Field(default_factory=dict)  # {"column", "kind": flag|timestamp|status, "values"}
 
 
 class PropertyDef(Element):

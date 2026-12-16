@@ -88,3 +88,34 @@ def test_table_roles():
     assert classify_table_role(_table("project_members", [("row_id", "id"), ("project_id", "id"),
                                                           ("employee_id", "id"), ("role", "text")]))[0] == "junction"
     assert classify_table_role(_table("status_codes", [("status_code", "id"), ("label", "text")], rows=6))[0] == "lookup"
+
+
+def test_soft_delete_detection():
+    from meridian.utils import detect_soft_delete, is_soft_deleted
+    rows = [{"id": 1, "is_deleted": "0"}, {"id": 2, "is_deleted": "1"}]
+    rule = detect_soft_delete(["id", "is_deleted"], rows)
+    assert rule["kind"] == "flag" and [is_soft_deleted(r, rule) for r in rows] == [False, True]
+    rule = detect_soft_delete(["id", "deleted_at"], [{"id": 1, "deleted_at": None}])
+    assert rule["kind"] == "timestamp" and is_soft_deleted({"deleted_at": "2026-01-01"}, rule)
+    rows = [{"status": "Open"}, {"status": "Void"}, {"status": "Closed"}]
+    rule = detect_soft_delete(["status"], rows)
+    assert rule["kind"] == "status" and is_soft_deleted(rows[1], rule) and not is_soft_deleted(rows[2], rule)
+    # inactive and cancelled are business states, not deletions
+    assert detect_soft_delete(["status"], [{"status": "Active"}, {"status": "Inactive"}, {"status": "Cancelled"}]) == {}
+
+
+def test_build_skips_soft_deleted_rows(tmp_path):
+    import sqlite3
+    m = _m(tmp_path)
+    src = next(s for s in m.ws.source_specs() if s.get("kind") == "sqlite")
+    db = m.ws.home / src["path"]
+    con = sqlite3.connect(db)
+    table = con.execute("select name from sqlite_master where type='table' order by name").fetchone()[0]
+    con.execute(f"alter table {table} add column deleted_at text")
+    con.execute(f"update {table} set deleted_at='2026-01-01' where rowid in (select rowid from {table} limit 2)")
+    con.commit(); con.close()
+    m.discover(); m.infer()
+    b = next(b for t in m.ontology.object_types for b in t.bindings if b.table == table)
+    assert b.soft_delete["column"] == "deleted_at"
+    report = m.build()
+    assert report["soft_deleted"][f"{b.system}.{table}"]["skipped"] == 2

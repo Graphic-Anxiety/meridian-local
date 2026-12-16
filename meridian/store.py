@@ -24,7 +24,7 @@ from typing import Any, Iterator
 
 from .connectors import Connector
 from .ontology.models import LinkType, ObjectType, Ontology, PropertyDef, Status, TableBinding
-from .utils import is_blank, normalize_key, normalize_org_name, parse_date, parse_datetime, parse_number, similarity
+from .utils import is_blank, is_soft_deleted, normalize_key, normalize_org_name, parse_date, parse_datetime, parse_number, similarity
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS objects (id TEXT PRIMARY KEY, type TEXT NOT NULL, key TEXT NOT NULL, title TEXT,
@@ -316,9 +316,18 @@ class Materializer:
         report: dict[str, Any] = {"types": {}, "links": {}, "resolution": {}}
         rows_cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
+        rules = {(b.system, b.table): b.soft_delete for ot in self.ontology.active_types() for b in ot.bindings}
+        report["soft_deleted"] = {}
+
         def rows(system: str, table: str) -> list[dict[str, Any]]:
             if (system, table) not in rows_cache:
-                rows_cache[(system, table)] = self.connectors[system].read_rows(table)
+                raw = self.connectors[system].read_rows(table)
+                rule = rules.get((system, table)) or {}
+                live = [r for r in raw if not is_soft_deleted(r, rule)]
+                if len(live) < len(raw):
+                    report["soft_deleted"][f"{system}.{table}"] = {"skipped": len(raw) - len(live),
+                                                                   "marked_by": rule["column"]}
+                rows_cache[(system, table)] = live
             return rows_cache[(system, table)]
 
         with self.store.conn() as c:
