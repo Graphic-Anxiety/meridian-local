@@ -26,9 +26,9 @@
 2. Probabilistic entity resolution: fuzzy name + address matching with a review queue for borderline pairs.
 3. More fingerprints (HubSpot, Xero, Dynamics, ServiceTitan-style field-service exports); map vendor column names to property semantics too.
 4. Cross-system merges for composite-keyed tables (today they rest on names and labels only).
-5. Optional Switchboard backend for the agent (free-first routing, shared learning).
+5. DONE for naming (MERIDIAN_SWITCHBOARD_URL). Next: tool calling through Switchboard so the agent can use it too.
 
 ## Notes for next run
-- Tests: `python -m pytest -q` (43 pass). Demo must stay at 7 types and 6 cross-system links: `python -m meridian demo`.
+- Tests: `python -m pytest -q` (44 pass). Demo must stay at 7 types and 6 cross-system links: `python -m meridian demo`.
 - Inference lives in meridian/ontology/inference.py; materialization in meridian/store.py; learning in meridian/learning.py.
 - Public repo with GitHub CI on 3.11-3.13: check the run after pushing.

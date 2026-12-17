@@ -7,7 +7,7 @@ from meridian import llm
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for k in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "MERIDIAN_LLM_BASE_URL",
+    for k in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "MERIDIAN_LLM_BASE_URL", "MERIDIAN_SWITCHBOARD_URL",
               "MERIDIAN_MODEL", "MERIDIAN_OFFLINE", "MERIDIAN_ALLOW_SAMPLES"):
         monkeypatch.delenv(k, raising=False)
     llm._backend = None
@@ -108,3 +108,14 @@ def test_chain_moves_to_next_backend_when_one_breaks():
     chain.name_object_type(req)
     assert a.used == 1 and b.used == 1 and chain.name == "flaky"
     assert chain.run_agent("q", "s", [], lambda n, i: {}) == "ran" and a.used == 1   # broken one is skipped
+
+
+def test_switchboard_backend_names_types_but_withholds_rows_and_skips_agent(monkeypatch):
+    monkeypatch.setenv("MERIDIAN_SWITCHBOARD_URL", "http://127.0.0.1:8787/v1")
+    b = llm.get_llm()
+    assert isinstance(b, llm.SwitchboardBackend) and b.may_train and b.model == "auto"
+    assert b.run_agent("q", "s", [], lambda n, a: {}) is None
+    monkeypatch.setenv("OPENROUTER_API_KEY", "x")
+    llm._backend = None
+    chain = llm.get_llm()
+    assert isinstance(chain.backends[0], llm.SwitchboardBackend)       # tried first, free models behind it as backup

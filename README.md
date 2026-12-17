@@ -12,6 +12,7 @@ It runs **entirely on your machine**. Pick any model:
 | --- | --- | --- |
 | nothing set | built-in offline mode | never leaves your machine |
 | `MERIDIAN_LLM_BASE_URL=http://localhost:11434/v1` | a local Ollama model | never leaves your machine |
+| `MERIDIAN_SWITCHBOARD_URL=http://127.0.0.1:8787/v1` | Switchboard's free-first routing (`switchboard serve`) | row values withheld; naming only, the agent falls through |
 | `OPENROUTER_API_KEY` | free DeepSeek via OpenRouter | column names only; row values are withheld because free tiers may log prompts (`MERIDIAN_ALLOW_SAMPLES=1` to allow) |
 | `GROQ_API_KEY` or `GEMINI_API_KEY` | free tiers | same as above |
 | `ANTHROPIC_API_KEY` | Claude | sent under your Anthropic account terms |

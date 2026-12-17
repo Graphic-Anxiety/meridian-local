@@ -267,6 +267,19 @@ class OpenAICompatBackend(AnthropicBackend):
             return None
 
 
+class SwitchboardBackend(OpenAICompatBackend):
+    """Switchboard's local OpenAI-compatible endpoint (`switchboard serve`): one routing brain, free models first,
+    shared learning. Row values are still withheld (it may route to a hosted free tier). It does naming only: its
+    endpoint doesn't do tool calls, so the agent falls through to the next backend or the rule planner."""
+    name = "switchboard"
+
+    def __init__(self, base_url: str) -> None:
+        super().__init__(base_url, None, "auto", "switchboard", may_train=True)
+
+    def run_agent(self, *a: Any, **k: Any) -> AgentRun | None:
+        return None
+
+
 # (env var for key, base url, default model, label, may train on inputs) in preference order after Anthropic
 # Free models, best first (ids checked 2026-12-16). Each is its own link in the chain, so a retired or busy model
 # hands over to the next one instead of ending AI help for the session.
@@ -330,6 +343,9 @@ def _candidates() -> list[LLMBackend]:
         local = "localhost" in base or "127.0.0.1" in base
         out.append(OpenAICompatBackend(base, os.environ.get("MERIDIAN_LLM_API_KEY"), model or "llama3.1",
                                        "local" if local else "custom", may_train=not local))
+    sw = os.environ.get("MERIDIAN_SWITCHBOARD_URL")           # e.g. http://127.0.0.1:8787/v1
+    if sw:
+        out.append(SwitchboardBackend(sw))
     key = os.environ.get("ANTHROPIC_API_KEY")
     if key:
         try:
