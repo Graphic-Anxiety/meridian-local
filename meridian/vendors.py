@@ -1,4 +1,4 @@
-"""Vendor fingerprints: recognize exports of well-known systems (Salesforce, QuickBooks, NetSuite) from their
+"""Vendor fingerprints: recognize exports of well-known systems (Salesforce, QuickBooks, NetSuite, HubSpot, Xero) from their
 column names, then name their tables from the vendor's own vocabulary. Offline, deterministic, no model calls.
 
 A source is matched when at least ``MIN_HITS`` of a vendor's marker columns appear in it. A table of a matched
@@ -44,6 +44,18 @@ VENDORS = [
            {"customer": "Customer", "vendor": "Vendor", "salesorder": "Order", "invoice": "Invoice",
             "vendorbill": "Bill", "item": "Part", "employee": "Employee", "supportcase": "Ticket",
             "opportunity": "Opportunity", "contact": "Contact", "purchaseorder": "PurchaseOrder"}),
+    Vendor("HubSpot",
+           frozenset(norm(x) for x in ("hs_object_id", "hs_lastmodifieddate", "hubspot_owner_id", "lifecyclestage",
+                                       "hs_lead_status", "createdate", "dealstage", "dealname", "hs_pipeline")),
+           {"companies": "Customer", "company": "Customer", "contacts": "Contact", "contact": "Contact",
+            "deals": "Opportunity", "deal": "Opportunity", "tickets": "Ticket", "ticket": "Ticket",
+            "products": "Part", "product": "Part", "quotes": "Quote"}),
+    Vendor("Xero",
+           frozenset(norm(x) for x in ("ContactID", "InvoiceID", "InvoiceNumber", "AmountDue", "AmountPaid",
+                                       "UpdatedDateUTC", "CurrencyCode", "BankAccountNumber", "AccountCode", "Reference")),
+           {"contacts": "Customer", "invoices": "Invoice", "bills": "Bill", "items": "Part",
+            "payments": "Payment", "purchaseorders": "PurchaseOrder", "quotes": "Quote",
+            "employees": "Employee"}),
 ]
 
 

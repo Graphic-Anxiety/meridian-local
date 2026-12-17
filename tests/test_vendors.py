@@ -65,3 +65,15 @@ def test_vendor_tables_named_and_never_merged_wrongly(tmp_path):
     assert onto.type_for_table("qb", "Bill").name == "Bill"
     assert onto.type_for_table("qb", "Invoice").name == "Invoice"
     assert onto.type_for_table("qb", "Bill") is not onto.type_for_table("qb", "Invoice")
+
+
+def test_hubspot_and_xero_fingerprints():
+    v, hits = detect_vendor(["id", "hs_object_id", "lifecyclestage", "createdate", "email"])
+    assert v.name == "HubSpot" and len(hits) >= 3
+    v, _ = detect_vendor(["InvoiceID", "InvoiceNumber", "AmountDue", "AmountPaid", "Total"])
+    assert v.name == "Xero"
+    xero = next(x for x in VENDORS if x.name == "Xero")
+    assert table_concept(xero, "Contacts") == "Customer" and table_concept(xero, "Bills") == "Bill"
+    # existing vendors must not be stolen by the new markers
+    v, _ = detect_vendor(["Id", "OwnerId", "IsDeleted", "SystemModstamp", "CreatedDate"])
+    assert v.name == "Salesforce"
