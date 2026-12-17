@@ -45,6 +45,16 @@ meridian serve       # web UI at http://127.0.0.1:8000
 - **Self-healing models:** with several keys set, a model that fails (rate limit, outage, bad key) hands over to
   the next one instead of dropping the session to offline mode.
 
+## Keep it current (scheduled runs)
+`python -m meridian watch` re-scans every source and prints what changed since last time (new or missing tables
+and columns, type changes, big row-count swings). It re-infers the ontology only when the shape changed, keeps every
+review decision you already made, and never builds or writes back by itself: new elements wait as "proposed" for
+`meridian approve`. Add `--fail-on-change` (exit code 2) to make cron or CI flag a drifted source, `--json` for
+machines. Each scan is appended to `watch_log.jsonl` in the workspace.
+
+    # every night at 02:10
+    10 2 * * *  cd /path/to/project && python -m meridian watch --fail-on-change
+
 ## Known limits (from the design review in the Meridian plan)
 
 History, junction and lookup tables, small integer IDs, soft deletes and composite keys are now handled.

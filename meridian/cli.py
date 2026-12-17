@@ -253,6 +253,14 @@ def cmd_demo(m: Meridian, a: argparse.Namespace) -> None:
     banner("DONE  -  run `python -m meridian serve` and open http://127.0.0.1:8000")
 
 
+def cmd_watch(m: Meridian, a: argparse.Namespace) -> None:
+    from . import watch
+    report = watch.run(m, force=a.reinfer)
+    print(json.dumps(report, indent=2) if a.json else watch.render(report))
+    if a.fail_on_change and report["shape_changed"]:
+        sys.exit(2)                                  # lets cron / CI flag a drifted source
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="meridian", description="Meridian - automated ontology + governed AI agent")
     ap.add_argument("--home", default=None, help="workspace directory (default: $MERIDIAN_HOME or ./workspace)")
@@ -282,6 +290,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("serve", help="run the API + web UI")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8000)
+    s = sub.add_parser("watch", help="re-scan sources, report what changed, re-infer only if the shape changed")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--reinfer", action="store_true", help="re-infer even when nothing changed")
+    s.add_argument("--fail-on-change", action="store_true", help="exit 2 if tables/columns changed (for cron/CI)")
     s = sub.add_parser("demo", help="run the whole pipeline end to end")
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--threshold", type=float, default=DEFAULT_APPROVE_THRESHOLD)
@@ -289,7 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"init": cmd_init, "discover": cmd_discover, "infer": cmd_infer, "approve": cmd_approve, "build": cmd_build,
-            "ask": cmd_ask, "actions": cmd_actions, "audit": cmd_audit, "serve": cmd_serve, "demo": cmd_demo}
+            "ask": cmd_ask, "actions": cmd_actions, "audit": cmd_audit, "serve": cmd_serve, "watch": cmd_watch, "demo": cmd_demo}
 
 
 def main(argv: Sequence[str] | None = None) -> None:
