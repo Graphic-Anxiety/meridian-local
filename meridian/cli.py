@@ -261,6 +261,21 @@ def cmd_watch(m: Meridian, a: argparse.Namespace) -> None:
         sys.exit(2)                                  # lets cron / CI flag a drifted source
 
 
+def cmd_dedupe(m: Meridian, a: argparse.Namespace) -> None:
+    from . import resolve
+    dec = resolve.Decisions(m.ws.home / "resolve.json")
+    for flag, label in ((a.same, "same"), (a.different, "different")):
+        if flag:
+            rows = {r["pair"]: r for r in resolve.find(m.store(), dec)}
+            if flag not in rows:
+                sys.exit(f"dedupe: pair {flag!r} is not in the queue (already answered, or no longer a candidate)")
+            dec.set(flag, label, rows[flag]["score"])
+            print(f"dedupe: recorded {label}: {flag} (nothing is merged or written back)")
+            return
+    rows = resolve.find(m.store(), dec, a.type)
+    print(json.dumps(rows, indent=2) if a.json else resolve.render(rows, a.limit))
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="meridian", description="Meridian - automated ontology + governed AI agent")
     ap.add_argument("--home", default=None, help="workspace directory (default: $MERIDIAN_HOME or ./workspace)")
@@ -294,6 +309,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.add_argument("--reinfer", action="store_true", help="re-infer even when nothing changed")
     s.add_argument("--fail-on-change", action="store_true", help="exit 2 if tables/columns changed (for cron/CI)")
+    s = sub.add_parser("dedupe", help="find near-duplicate records and review them (nothing is merged automatically)")
+    s.add_argument("--type")
+    s.add_argument("--same", metavar="PAIR_ID")
+    s.add_argument("--different", metavar="PAIR_ID")
+    s.add_argument("--limit", type=int, default=30)
+    s.add_argument("--json", action="store_true")
     s = sub.add_parser("demo", help="run the whole pipeline end to end")
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--threshold", type=float, default=DEFAULT_APPROVE_THRESHOLD)
@@ -301,7 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"init": cmd_init, "discover": cmd_discover, "infer": cmd_infer, "approve": cmd_approve, "build": cmd_build,
-            "ask": cmd_ask, "actions": cmd_actions, "audit": cmd_audit, "serve": cmd_serve, "watch": cmd_watch, "demo": cmd_demo}
+            "ask": cmd_ask, "actions": cmd_actions, "audit": cmd_audit, "serve": cmd_serve, "watch": cmd_watch, "dedupe": cmd_dedupe, "demo": cmd_demo}
 
 
 def main(argv: Sequence[str] | None = None) -> None:

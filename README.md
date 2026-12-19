@@ -47,6 +47,12 @@ meridian serve       # web UI at http://127.0.0.1:8000
   the next one instead of dropping the session to offline mode.
 
 ## Keep it current (scheduled runs)
+`python -m meridian dedupe` finds near-duplicate records the build did not merge ("Acme Industrial" / "Acme Industries",
+"Jon" / "John") using name similarity plus corroborating email, phone, postal code and address. Likely pairs and
+borderline pairs are listed for review; answer with `--same PAIR_ID` or `--different PAIR_ID`. Nothing is merged or
+written back automatically, answers are remembered in `resolve.json`, and the review band tightens or loosens as you
+answer. Only name-like types are checked (not invoices or tickets). No model calls.
+
 `python -m meridian watch` re-scans every source and prints what changed since last time (new or missing tables
 and columns, type changes, big row-count swings). It re-infers the ontology only when the shape changed, keeps every
 review decision you already made, and never builds or writes back by itself: new elements wait as "proposed" for
